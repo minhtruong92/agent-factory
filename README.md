@@ -189,6 +189,10 @@ The lock that stops two runs is per machine. Do not run the pipeline for one rep
 | Update | `claude plugin marketplace update agent-factory` then `claude plugin update af@agent-factory` | `copilot plugin marketplace update agent-factory` then `copilot plugin update af@agent-factory` |
 | Uninstall | `claude plugin uninstall af@agent-factory` | `copilot plugin uninstall af@agent-factory` |
 
+**When you change the plugin, raise `version` in `plugins/af/.claude-plugin/plugin.json`** (1.1.0 → 1.1.1 for a fix,
+1.2.0 for something new). Claude Code only updates an installed plugin when this number changes. Copilot CLI takes the
+new files either way, so without a new number two people can run different code under the same version.
+
 ## Upgrading from `agent-pipeline`
 
 The plugin was renamed to `af`. In Claude Code (use `copilot` for Copilot CLI):
