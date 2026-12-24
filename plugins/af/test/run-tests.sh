@@ -512,6 +512,19 @@ t_nothing_can_be_pushed_stops_the_run_without_charging() {
   has "says why" "$OUTPUT" "cannot push any agent/* branch"
 }
 
+# A cloud clone often follows only the default branch, so `git fetch origin main` leaves origin/main alone.
+t_clone_that_follows_another_branch() {
+  only_new || return 0
+  new_env narrow-clone 2; queue dev ok
+  ( cd "$REPO_DIR" && git push -q origin main:refs/heads/trunk \
+    && git config --replace-all remote.origin.fetch '+refs/heads/trunk:refs/remotes/origin/trunk' && git update-ref -d refs/remotes/origin/main )
+  git clone -q "$ORIGIN" "$E/other" && ( cd "$E/other" && git switch -q main 2>/dev/null; echo newer >newer.txt && git add newer.txt && git commit -qm newer && git push -q origin main )
+  ( cd "$REPO_DIR" && git pull -q origin main )
+  run_once
+  eq "the developer ran on the newest base" "$(git --git-dir="$ORIGIN" show agent/issue-1:newer.txt 2>&1)" newer
+  eq "handed to QA" "$(labels)" "in-review,points-2"
+}
+
 t_pr_creation_failure_then_retry() {
   only_new || return 0
   new_env pr-create-fails 5; queue dev ok ok; EXTRA_ENV=(FAKE_PR_CREATE_FAIL=1)

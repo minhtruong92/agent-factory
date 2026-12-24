@@ -19,7 +19,8 @@ set up with `/af:init` first, and stop.
 
 1. Run `<runner> doctor session`. If a line says `FAIL`, explain it with the fix and stop. One exception: if the only
    problem is that this checkout is not on the base branch or is behind it, and `git status` shows no changes, switch to
-   the base branch, `git pull --ff-only`, and run it again. No agent CLI and no extra login is needed.
+   the base branch (`git switch <base>`, or `git switch -c <base> --no-track origin/<base>` if there is none), then
+   `git merge --ff-only origin/<base>`, and run it again. No agent CLI and no extra login is needed.
 2. Repeat:
    1. Run `<runner> next`. It prints `ACTION=`:
       - `idle`: nothing is waiting. Leave the loop.

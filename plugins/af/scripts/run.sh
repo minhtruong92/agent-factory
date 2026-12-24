@@ -325,6 +325,10 @@ After you have sorted it out: remove \`needs-human\`, put the right state label 
   log "#$1: needs-human ($3)"
 }
 
+# Fetches one branch and updates origin/<branch>. A clone that follows only the default branch (usual in the cloud)
+# would leave that ref missing or old after a plain `git fetch origin <branch>`.
+fetch_branch() { git fetch -q origin "+refs/heads/$1:refs/remotes/origin/$1"; }
+
 prep_worktree() { # issue -> prints worktree dir
   local n=$1 br="agent/issue-$1"
   local dir="${WORKTREES:?}/issue-${n:?}"
@@ -332,9 +336,9 @@ prep_worktree() { # issue -> prints worktree dir
   git worktree remove --force "$dir" >/dev/null 2>&1 || true
   git worktree prune
   # runs inside $(...), where `set -e` does not apply: every step has to check itself
-  git fetch -q origin "$BASE_BRANCH" >&2 || return 1
+  fetch_branch "$BASE_BRANCH" >&2 || return 1
   if git ls-remote --exit-code --heads origin "$br" >/dev/null 2>&1; then
-    git fetch -q origin "$br" >&2 || return 1
+    fetch_branch "$br" >&2 || return 1
     git worktree add -q -f -B "$br" "$dir" "origin/$br" >&2 || return 1
   else
     git worktree add -q -f -B "$br" "$dir" "origin/$BASE_BRANCH" >&2 || return 1
@@ -682,7 +686,7 @@ publish_evidence() { # issue evidence_dir pr verdict
     git worktree remove --force "$wt" >/dev/null 2>&1 || true
     git worktree prune
     if git ls-remote --exit-code --heads origin "$EVIDENCE_BRANCH" >/dev/null 2>&1; then
-      git fetch -q origin "$EVIDENCE_BRANCH" || exit 1
+      fetch_branch "$EVIDENCE_BRANCH" || exit 1
       git worktree add -q -f -B "$EVIDENCE_BRANCH" "$wt" "origin/$EVIDENCE_BRANCH" || exit 1
     else
       git worktree add -q -f --detach "$wt" HEAD || exit 1
@@ -981,7 +985,7 @@ preflight() {
   if [[ $cur == "$BASE_BRANCH" ]]; then pf_ok "this checkout is on $BASE_BRANCH"
   elif [[ ${ALLOW_ANY_BRANCH:-0} == 1 ]]; then pf_warn "this checkout is on '${cur:-detached HEAD}', not $BASE_BRANCH (ALLOW_ANY_BRANCH=1): the roles and settings of THIS branch are used"
   else pf_fail "this checkout is on '${cur:-detached HEAD}', not $BASE_BRANCH. The runner takes its rules from this checkout: \`git switch $BASE_BRANCH && git pull\` (or ALLOW_ANY_BRANCH=1 for a rehearsal)"; fi
-  if git fetch -q origin "$BASE_BRANCH" 2>/dev/null; then
+  if fetch_branch "$BASE_BRANCH" 2>/dev/null; then
     behind=$(git rev-list --count "HEAD..origin/$BASE_BRANCH" 2>/dev/null || echo 0)
     ahead=$(git rev-list --count "origin/$BASE_BRANCH..HEAD" 2>/dev/null || echo 0)
     if (( behind > 0 )); then
