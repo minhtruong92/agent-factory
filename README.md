@@ -5,7 +5,7 @@ plugin marketplace: add it once on a machine, then install any plugin from it.
 
 | Plugin | What it does |
 |---|---|
-| [`af`](plugins/af/) | A BA → Dev → QA pipeline on GitHub issues (the "agent pipeline"). Commands are `/af:init`, `/af:ba`, `/af:doctor`. |
+| [`af`](plugins/af/) | A BA → Dev → QA pipeline on GitHub issues (the "agent pipeline"). Commands are `/af:init`, `/af:ba`, `/af:run`, `/af:doctor`. |
 
 ## How af works
 
@@ -103,10 +103,10 @@ claude --agent af:ba          # Claude Code
 copilot --agent=af:ba         # Copilot CLI
 ```
 
-Then let the pipeline work:
+Then let the pipeline work. Inside a session, `/af:run` does it (`/af:run once` for a single item). In a terminal:
 
 ```bash
-scripts/agents/run.sh                     # until the queue is empty or a usage limit is hit
+scripts/agents/run.sh                     # until the queue is empty, a usage limit is hit, or after 200 agent runs
 scripts/agents/run.sh status              # what is waiting in each state
 ```
 
@@ -119,7 +119,8 @@ To switch a project between the two CLIs, set `AGENT_CLI=claude` or `AGENT_CLI=c
 | Where | What works there |
 |---|---|
 | Claude Code cloud session (claude.ai/code) | Everything: `/af:init`, `/af:ba`, and the runner with `AGENT_CLI=claude`. |
-| Copilot cloud agent | The plugin's agents and skills are loaded. **The runner loop does not run there**: the agent can push only its own branch and cannot merge. |
+| Copilot session on GitHub Actions (issue assigned to Copilot, `@copilot`) | The plugin's agents and skills are loaded. **The runner loop does not run there**: the agent can push only its own branch and cannot merge. |
+| Copilot cloud sandbox (`copilot --cloud`, or "Cloud" on GitHub) | **Plugins are not loaded.** The runner can be started from the sandbox's terminal (not tried yet). |
 | GitHub Actions | The runner loop, unattended, with `AGENT_CLI=claude` or `copilot`. |
 
 ### Claude Code cloud session
@@ -131,18 +132,40 @@ turn on `af`, then start a new session on your project. There:
 
 1. `/af:init` (once), and merge the new files into the base branch.
 2. `/af:ba` to write requirements.
-3. To run the pipeline, ask Claude: "switch to `main`, pull, and run `scripts/agents/run.sh` in the background. It may
-   push `agent/*` branches, open pull requests and merge as the pipeline decides." Say that explicitly: a cloud session
-   otherwise keeps to its own branch.
+3. `/af:run`. Typing it is your permission for the runner to push `agent/*` branches, open pull requests and merge as
+   the pipeline decides.
 
 `gh`, `git`, `jq` and Chrome are preinstalled, and `gh` is already logged in as you. The machine is thrown away after a
 while; the attempt counters are on the issues, so nothing important is lost. If it stops in the middle of a run, an
 issue can stay `in-progress`: put `ready` or `needs-fix` back.
 
-### Copilot cloud agent
+### Copilot on GitHub Actions
 
 `init.sh` writes `.github/copilot/settings.json`, which turns `af` on for Copilot in this repository. Merge it into the
 default branch. If `init` ran before this file existed, run it again: it keeps your other files.
+
+### Copilot cloud sandbox
+
+A cloud sandbox does not load plugins, so there is no `/af:run` there. Open the session's **terminal** and start the
+runner from a clone of this repository. The project must have been set up with `init.sh` already. **This has not been
+tried in a real sandbox**; `run.sh doctor` and `run.sh selftest` show what is missing.
+
+```bash
+unset GH_TOKEN GITHUB_TOKEN        # log in as yourself, so the pull requests and issues are handled by your account
+gh auth login
+gh auth setup-git
+command -v copilot || npm install -g @github/copilot
+copilot login
+git clone https://github.com/minhtruong92/agent-factory ~/agent-factory
+export AGENT_PIPELINE_HOME=~/agent-factory/plugins/af AGENT_CLI=copilot
+git switch main && git pull        # your project's base branch
+scripts/agents/run.sh doctor
+scripts/agents/run.sh selftest
+scripts/agents/run.sh
+```
+
+Logging in inside the session keeps your tokens out of the repository's **Agents** secrets, which every cloud session
+on that repository receives.
 
 ### GitHub Actions
 

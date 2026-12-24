@@ -33,7 +33,7 @@
 #   QA_COMMANDS      extra commands for the QA agent only
 #   TEST_FILE_REGEX  paths QA may add to the PR branch; anything else it commits is dropped and the issue is escalated
 #   MAX_ATTEMPTS     3    dev runs and QA runs allowed per issue, then needs-human
-#   MAX_ACTIONS      10   items handled per invocation
+#   MAX_ACTIONS      200  agent runs (dev or QA) per invocation
 #   ROLE_TIMEOUT     45m  wall-clock limit for one agent run (needs `timeout`/`gtimeout`)
 #   AUTO_MERGE       1    merge the PR itself after QA PASS when the issue is small (points-N, N <= AUTO_MERGE_MAX_POINTS)
 #                         and CI is green; 0 = a human always merges
@@ -104,7 +104,7 @@ esac
 BASE_BRANCH=${BASE_BRANCH:-main}
 if [[ ! $BASE_BRANCH =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then echo "BASE_BRANCH '$BASE_BRANCH' is not a plain branch name" >&2; exit 2; fi
 MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
-MAX_ACTIONS=${MAX_ACTIONS:-10}
+MAX_ACTIONS=${MAX_ACTIONS:-200}
 ROLE_TIMEOUT=${ROLE_TIMEOUT:-45m}
 DRY_RUN=${DRY_RUN:-0}
 AUTO_MERGE=${AUTO_MERGE:-1}

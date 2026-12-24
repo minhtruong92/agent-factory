@@ -1147,6 +1147,15 @@ t_init_writes_the_actions_workflow() {
   check "one run at a time" file_has "$f" "concurrency:"
 }
 
+t_run_handles_up_to_200_items_by_default() {
+  new_env default-actions 5; queue dev ok
+  OUTPUT=$(cd "$REPO_DIR" && env -u MAX_ACTIONS PATH="$HERE/fakebin:$PATH" FAKE_DIR="$FAKE" FAKE_ORIGIN="$ORIGIN" REPO=acme/app ALLOWED_AUTHORS=alice \
+    DRY_RUN=1 "$RUNNER" 2>&1)
+  has "default" "$OUTPUT" "max_actions=200"
+  check "the run skill says the same number" grep -q 'after 200' "$SRC/skills/run/SKILL.md"
+  check "only the user can start the run skill" grep -q '^disable-model-invocation: true' "$SRC/skills/run/SKILL.md"
+}
+
 t_manifests_are_valid() {
   NAME=manifests
   local real; real=$(PATH=${PATH//$HERE\/fakebin:/} command -v claude 2>/dev/null || true)
