@@ -1158,6 +1158,8 @@ t_run_handles_up_to_200_items_by_default() {
 
 t_manifests_are_valid() {
   NAME=manifests
+  # users only get a change when this number goes up, so it must be there
+  check "the plugin has a version" grep -qE '^  "version": "[0-9]+\.[0-9]+\.[0-9]+",$' "$SRC/.claude-plugin/plugin.json"
   local real; real=$(PATH=${PATH//$HERE\/fakebin:/} command -v claude 2>/dev/null || true)
   [[ -n $real ]] || { echo "  (skipped: no real claude CLI for 'plugin validate')"; return 0; }
   check "plugin manifest, skills and agents validate" "$real" plugin validate "$SRC"
