@@ -15,8 +15,9 @@ you + BA agent  ──▶  Dev agent  ──▶  QA agent  ──▶  merge
 ```
 
 You describe what you want to the BA agent and approve the issues it drafts. A runner script then lets a Dev agent
-implement each approved issue and a QA agent verify it. The runner is the only thing that writes to GitHub; the agents
-have no `gh` and cannot push. See [the full description](plugins/af/docs/pipeline.md).
+implement each approved issue and a QA agent verify it, as sub-agents of your session (`/af:run`) or as separate CLI
+processes (`run.sh`). The runner is what writes to GitHub: it pushes, opens the pull request and decides the merge.
+See [the full description](plugins/af/docs/pipeline.md).
 
 ## Requirements
 
@@ -103,7 +104,9 @@ claude --agent af:ba          # Claude Code
 copilot --agent=af:ba         # Copilot CLI
 ```
 
-Then let the pipeline work. Inside a session, `/af:run` does it (`/af:run once` for a single item). In a terminal:
+Then let the pipeline work. Inside a Claude Code or Copilot session, `/af:run` does it (`/af:run once` for a single
+job): the session hands each job to a sub-agent, one at a time, with no extra login. In a terminal, the runner starts
+its own agents:
 
 ```bash
 scripts/agents/run.sh                     # until the queue is empty, a usage limit is hit, or after 200 agent runs
@@ -118,9 +121,9 @@ To switch a project between the two CLIs, set `AGENT_CLI=claude` or `AGENT_CLI=c
 
 | Where | What works there |
 |---|---|
-| Claude Code cloud session (claude.ai/code) | Everything: `/af:init`, `/af:ba`, and the runner with `AGENT_CLI=claude`. |
-| Copilot session on GitHub Actions (issue assigned to Copilot, `@copilot`) | The plugin's agents and skills are loaded. **The runner loop does not run there**: the agent can push only its own branch and cannot merge. |
-| Copilot cloud sandbox (`copilot --cloud`, or "Cloud" on GitHub) | **Plugins are not loaded.** The runner can be started from the sandbox's terminal (not tried yet). |
+| Claude Code cloud session (claude.ai/code) | `/af:init`, `/af:ba`, `/af:run`, also on a schedule. |
+| Copilot session on GitHub Actions (issue assigned to Copilot, `@copilot`) | The plugin's agents and skills are loaded. **The pipeline does not run there**: Copilot can push only its own branch. |
+| Copilot cloud sandbox (`copilot --cloud`, or "Cloud" on GitHub) | **Plugins are not loaded.** A skill in the project can do what `/af:run` does (not tried there yet). |
 | GitHub Actions | The runner loop, unattended, with `AGENT_CLI=claude` or `copilot`. |
 
 ### Claude Code cloud session
@@ -136,8 +139,8 @@ turn on `af`, then start a new session on your project. There:
    the pipeline decides.
 
 `gh`, `git`, `jq` and Chrome are preinstalled, and `gh` is already logged in as you. The machine is thrown away after a
-while; the attempt counters are on the issues, so nothing important is lost. If it stops in the middle of a run, an
-issue can stay `in-progress`: put `ready` or `needs-fix` back.
+while; the attempt counters are on the issues, so nothing important is lost. An issue left `in-progress` by a session
+that stopped goes back into the queue after two hours.
 
 ### Copilot on GitHub Actions
 
@@ -146,27 +149,40 @@ default branch. If `init` ran before this file existed, run it again: it keeps y
 
 ### Copilot cloud sandbox
 
-A cloud sandbox does not load plugins, so there is no `/af:run` there. Open the session's **terminal** and start the
-runner from a clone of this repository. The project must have been set up with `init.sh` already. **A full run has not been
-tried in a real sandbox yet**; `run.sh doctor` and `run.sh selftest` show what is missing.
+A cloud sandbox does not load plugins, so there is no `/af:run` there. Give the project its own skill that downloads
+this plugin at a pinned commit and follows [`skills/run/SKILL.md`](plugins/af/skills/run/SKILL.md). The sub-agents use
+the session's model, so `copilot login` is not needed. **A full run has not been tried in a real sandbox yet.**
+
+`run.sh doctor session` tells you whether `gh` works with the session's token. If it does not, or a push is refused,
+log in as yourself in the session's **terminal**:
 
 ```bash
-unset GH_TOKEN GITHUB_TOKEN        # log in as yourself, so the pull requests and issues are handled by your account
-unset GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM   # the sandbox points them at /dev/null; writing there breaks it
+unset GH_TOKEN GITHUB_TOKEN GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM   # git config points at /dev/null there; writing to it breaks the sandbox
 BROWSER=true gh auth login --web            # enter the code at github.com/login/device on your own machine
-gh auth setup-git
-command -v copilot || npm install -g @github/copilot
-copilot login
-git clone https://github.com/minhtruong92/agent-factory ~/agent-factory
-export AGENT_PIPELINE_HOME=~/agent-factory/plugins/af AGENT_CLI=copilot
-git switch main && git pull        # your project's base branch
-scripts/agents/run.sh doctor
-scripts/agents/run.sh selftest
-scripts/agents/run.sh
 ```
 
-Run the runner from that same terminal, so it gets the same git settings. Logging in inside the session keeps your
-tokens out of the repository's **Agents** secrets, which every cloud session on that repository receives.
+Do not run `gh auth setup-git` there.
+
+### Around the clock
+
+A scheduled session picks up whatever is waiting, so approving an issue (`ready`) is all you do. Each run works one job
+at a time until the queue is empty; while one is running, the next one finds an issue `in-progress` and leaves.
+
+**Claude Code** (not tried yet): create a scheduled task at
+[claude.ai/code/routines](https://claude.ai/code/routines) for your project, hourly, with this prompt:
+
+```
+/af:run
+This scheduled run may push agent/issue-* branches, open pull requests and merge them as .agents/config allows.
+```
+
+A scheduled run pushes `claude/*` branches unless its prompt says otherwise, hence the second line. The account needs
+`af` turned on (see above).
+
+**Copilot** (not tried, and may not work): [automations](https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/about-automations)
+can start a session every hour with a prompt that names the project's skill. GitHub documents that such a session works
+on one branch and opens one pull request, while the pipeline needs one branch per issue; if the push is refused, the
+runner says so and stops without using up attempts. The GitHub Actions workflow below does not have this limit.
 
 ### GitHub Actions
 
@@ -181,8 +197,9 @@ job, so give the token this one repository only and keep branch protection on.
 
 ### Only one runner at a time
 
-The lock that stops two runs is per clone; the worktrees of a clone share it. Do not run the pipeline for one
-repository from two clones or two machines at once.
+The lock that stops two runs is per clone; the worktrees of a clone share it. Across machines, `/af:run` stops when it
+finds an issue another session is working on. That is a check, not a lock: do not start two runs for one repository at
+the same moment, and do not run the terminal loop beside a session.
 
 ## Update and uninstall
 

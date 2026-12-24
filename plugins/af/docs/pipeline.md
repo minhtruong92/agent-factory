@@ -107,6 +107,25 @@ Other commands: `run.sh doctor` (checks everything a run needs, changes nothing)
 `run.sh reset N` (clear attempt counters after you fixed a `needs-human` issue),
 `DRY_RUN=1 run.sh` (read-only: shows what would happen).
 
+## Running it inside a session (`/af:run`)
+The session coordinates and its sub-agents do the work; the runner still decides everything about GitHub. Each job is
+two calls:
+
+1. `run.sh next` picks the issue, counts the attempt, prepares the worktree and the prompt, and prints `ACTION=dev|qa`,
+   `ISSUE`, `DIR`, `ROLE_FILE` and `PROMPT_FILE`. It prints `ACTION=idle` when nothing waits, and `ACTION=busy` when
+   another session holds an issue (`in-progress` and changed in the last `STALE_AFTER` seconds, default 7200; an older
+   one is put back into the queue). An unfinished job is handed out again.
+2. `run.sh finish N` takes the sub-agent's `RESULT:` line (argument or stdin) and does what the loop does after an agent
+   run. `run.sh abort N` gives a job back, uncounted, when no sub-agent could be started.
+
+`run.sh doctor session` checks what this way needs (no agent CLI). The sub-agents have the session's own tools and
+permissions, so "no `gh`, no push" is an instruction here, not an allowlist. The runner refuses to publish when the
+branch or its pull request changed while the agent worked. That catches mistakes, not a hostile agent: for that, use the
+terminal loop.
+
+If a push is refused, the runner tries to push a throw-away `agent/push-probe-*` branch. When that is refused too (a
+cloud platform or token that does not allow `agent/*`), it does not count the attempt and stops with exit code 4.
+
 ## Before every run: `run.sh doctor`
 `loop` and `once` run the same checks silently first and refuse to start (exit code 2) when one fails; `doctor` prints
 all of them. FAIL means fix it first, WARN means it works but you should know.
@@ -200,7 +219,7 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
 - A crash (power loss) can leave `in-progress` on an issue: remove it and add `ready` or `needs-fix` back.
 
 ## In the cloud
-Claude Code cloud sessions run the whole pipeline; GitHub Actions runs it unattended with either CLI; a Copilot session
-on GitHub Actions only gets the plugin's agents and skills; a Copilot cloud sandbox loads no plugins, so the runner is
-started from its terminal. Setup and limits:
+Claude Code cloud sessions run `/af:run`, also on a schedule; GitHub Actions runs the terminal loop unattended with
+either CLI; a Copilot session on GitHub Actions may push only its own branch; a Copilot cloud sandbox loads no plugins,
+so the project needs its own skill or the terminal. Setup and limits:
 [Run it in the cloud](../../../README.md#run-it-in-the-cloud).

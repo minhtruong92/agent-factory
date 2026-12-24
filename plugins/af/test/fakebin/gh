@@ -62,7 +62,7 @@ api() {
     "GET issues")
       local label state; label=$(q labels); state=$(q state)
       out "$(jq -c --arg l "$label" --arg st "${state:-open}" '[.issues[] | select(.state == $st) | select(.labels | index($l)) |
-        {number, title, body, state, user: {login: .user}, labels: (.labels | map({name: .})), pull_request: null}]' "$S")" ;;
+        {number, title, body, state, updated_at, user: {login: .user}, labels: (.labels | map({name: .})), pull_request: null}]' "$S")" ;;
     "GET issues/"*)
       n=${ep#issues/}; sub=""
       if [[ $n == */* ]]; then sub=${n#*/}; n=${n%%/*}; fi
