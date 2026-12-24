@@ -1,0 +1,12 @@
+{
+  "name": "agent-factory",
+  "owner": { "name": "minhtruong92" },
+  "description": "Reusable agent workflows for Claude Code and GitHub Copilot CLI.",
+  "plugins": [
+    {
+      "name": "agent-pipeline",
+      "source": "./plugins/agent-pipeline",
+      "description": "BA → Dev → QA pipeline on GitHub issues, with a runner that owns every GitHub write."
+    }
+  ]
+}

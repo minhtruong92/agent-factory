@@ -1,0 +1,6 @@
+# Test project settings (what a Go + Node project would have).
+BASE_BRANCH=main
+AGENT_COMMANDS="go gofmt make npm"
+QA_COMMANDS="node"
+AUTO_MERGE_DENY='^(\.github/|\.claude/|\.agents/|deploy/|Makefile$|Dockerfile)'
+TEST_FILE_REGEX='(_test\.go$|\.(test|spec)\.[cm]?[jt]sx?$|(^|/)(e2e|tests?|__tests__|testdata)/)'

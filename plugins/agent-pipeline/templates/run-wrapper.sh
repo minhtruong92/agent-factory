@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Finds the agent-pipeline plugin and runs its runner from this repository. It only locates the plugin and holds no
+# logic; written by the plugin's init script. Lookup order:
+#   1. $AGENT_PIPELINE_HOME            a checkout or install of the plugin (also the way to pin a version)
+#   2. plugins/agent-pipeline          next to this repository's scripts (the plugin's own repository)
+#   3. the plugin installed in the agent CLI of this run (AGENT_CLI, else .agents/config, else claude)
+#   4. the plugin installed in the other CLI
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+claude_plugin() {
+  local d p root=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins
+  if command -v jq >/dev/null 2>&1 && [[ -f $root/installed_plugins.json ]]; then
+    p=$(jq -r '[.. | objects | select(has("installPath")) | .installPath | select(test("agent-pipeline"))] | last // empty' \
+          "$root/installed_plugins.json" 2>/dev/null || true)
+    if [[ -n $p && -f $p/scripts/run.sh ]]; then echo "$p"; return 0; fi
+  fi
+  d=$(ls -d "$root"/cache/*/agent-pipeline/*/ 2>/dev/null | sort -V | tail -1 || true)
+  if [[ -n $d && -f $d/scripts/run.sh ]]; then echo "${d%/}"; return 0; fi
+  return 1
+}
+
+copilot_plugin() {
+  local p
+  command -v copilot >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 1
+  p=$(copilot plugin list --json 2>/dev/null </dev/null \
+        | jq -r '[.[] | select(.name == "agent-pipeline") | .rootPath // empty] | first // empty' 2>/dev/null || true)
+  if [[ -n $p && -f $p/scripts/run.sh ]]; then echo "$p"; return 0; fi
+  return 1
+}
+
+find_plugin() {
+  local d cli=${AGENT_CLI:-}
+  for d in "${AGENT_PIPELINE_HOME:-}" "$HERE/../../plugins/agent-pipeline"; do
+    if [[ -n $d && -f $d/scripts/run.sh ]]; then (cd "$d" && pwd); return 0; fi
+  done
+  if [[ -z $cli && -f $HERE/../../.agents/config ]]; then
+    cli=$(sed -n "s/^AGENT_CLI=[\"']\{0,1\}\([a-z]*\).*/\1/p" "$HERE/../../.agents/config" | tail -1)
+  fi
+  if [[ $cli == copilot ]]; then copilot_plugin || claude_plugin; else claude_plugin || copilot_plugin; fi
+}
+
+PLUGIN=$(find_plugin) || {
+  echo "The agent-pipeline plugin was not found. Install it:  claude plugin install agent-pipeline@<marketplace>" >&2
+  echo "(GitHub Copilot CLI: copilot plugin install agent-pipeline@<marketplace>)" >&2
+  echo "or point AGENT_PIPELINE_HOME at a copy of it." >&2
+  exit 2
+}
+export PIPELINE_CMD="scripts/agents/run.sh"
+exec bash "$PLUGIN/scripts/run.sh" "$@"

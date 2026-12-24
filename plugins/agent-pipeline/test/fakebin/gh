@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Fake `gh` for scripts/agents/test/run-tests.sh. Emulates only the GitHub API calls run.sh makes, on a JSON file.
+# State: $FAKE_DIR/state.json   Remote git repository: $FAKE_ORIGIN (bare)   Log of every call: $FAKE_DIR/gh.log
+set -uo pipefail
+S=$FAKE_DIR/state.json
+REPO_NAME=${FAKE_REPO:-acme/app}
+echo "$*" >>"$FAKE_DIR/gh.log"
+
+upd() { jq "$@" "$S" >"$S.tmp" && mv "$S.tmp" "$S"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+out() { # json [jq-expr]
+  if [[ -n ${JQ_EXPR:-} ]]; then printf '%s' "$1" | jq -r "$JQ_EXPR"; else printf '%s\n' "$1"; fi
+}
+issue_json() { # number -> github-shaped issue
+  jq -c --argjson n "$1" '.issues[] | select(.number == $n) |
+    {number, title, body, state, node_id: ("N\(.number)"), user: {login: .user}, labels: (.labels | map({name: .})), pull_request: null}' "$S"
+}
+pr_json() { # number
+  local n=$1 br sha
+  br=$(jq -r --argjson n "$n" '.pulls[] | select(.number == $n) | .branch' "$S")
+  sha=$(git --git-dir="$FAKE_ORIGIN" rev-parse "refs/heads/$br" 2>/dev/null || echo 0000000)
+  jq -c --argjson n "$n" --arg sha "$sha" --arg repo "$REPO_NAME" '.pulls[] | select(.number == $n) |
+    {number, title, body, state, merged_at, draft: false, html_url: "https://github.com/\($repo)/pull/\(.number)",
+     base: {ref: "main"}, head: {sha: $sha, ref: .branch, repo: {full_name: $repo}}}' "$S"
+}
+
+api() {
+  local method=GET endpoint="" paginate=0; JQ_EXPR=""
+  declare -A F=()
+  while (($#)); do
+    case $1 in
+      -X) method=$2; shift 2 ;;
+      --paginate) paginate=1; shift ;;
+      --jq|-q) JQ_EXPR=$2; shift 2 ;;
+      -f|-F|--field|--raw-field) F[${2%%=*}]=${2#*=}; shift 2 ;;
+      -*) shift ;;
+      *) if [[ -z $endpoint ]]; then endpoint=$1; fi; shift ;;
+    esac
+  done
+  local ep=${endpoint%%\?*} qs=""
+  [[ $endpoint == *\?* ]] && qs=${endpoint#*\?}
+  q() { tr '&' '\n' <<<"$qs" | sed -n "s/^$1=//p" | head -1; }
+  ep=${ep#repos/$REPO_NAME/}
+  local n sub
+  case "$method $ep" in
+    "GET user") [[ -z ${FAKE_NOT_LOGGED_IN:-} ]] || { echo "gh: To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
+                out '{"login":"alice"}' ;;
+    "GET repos/$REPO_NAME") out "{\"default_branch\":\"${FAKE_DEFAULT_BRANCH:-main}\"}" ;;
+    "GET labels")
+      out "$(printf '%s\n' requirement ready in-progress in-review needs-fix qa-passed needs-human points-1 points-2 points-3 points-5 \
+        | grep -vxF "${FAKE_LABELS_MISSING:-@none@}" | jq -R '{name: .}' | jq -sc .)" ;;
+    "GET graphql"|"POST graphql") exit 1 ;;
+    "GET issues")
+      local label state; label=$(q labels); state=$(q state)
+      out "$(jq -c --arg l "$label" --arg st "${state:-open}" '[.issues[] | select(.state == $st) | select(.labels | index($l)) |
+        {number, title, body, state, user: {login: .user}, labels: (.labels | map({name: .})), pull_request: null}]' "$S")" ;;
+    "GET issues/"*)
+      n=${ep#issues/}; sub=""
+      if [[ $n == */* ]]; then sub=${n#*/}; n=${n%%/*}; fi
+      if [[ -z $sub ]]; then out "$(issue_json "$n")"
+      elif [[ $sub == comments ]]; then
+        out "$(jq -c --argjson n "$n" '[.comments[] | select(.issue == $n) | {id, body, created_at, user: {login: .user}}]' "$S")"
+      else out '[]'; fi ;;
+    "PATCH issues/"*)
+      n=${ep#issues/}
+      [[ -n ${F[state]:-} ]] && upd --argjson n "$n" --arg st "${F[state]}" '(.issues[] | select(.number == $n) | .state) = $st'
+      out "$(issue_json "$n")" >/dev/null ;;
+    "POST issues/"*/labels)
+      n=${ep#issues/}; n=${n%%/*}
+      upd --argjson n "$n" --arg l "${F['labels[]']}" '(.issues[] | select(.number == $n) | .labels) |= (. + [$l] | unique)'
+      ;;
+    "DELETE issues/"*/labels/*)
+      n=${ep#issues/}; n=${n%%/*}
+      upd --argjson n "$n" --arg l "${ep##*/}" '(.issues[] | select(.number == $n) | .labels) -= [$l]'
+      ;;
+    "POST issues/"*/comments)
+      n=${ep#issues/}; n=${n%%/*}
+      upd --argjson n "$n" --arg b "${F[body]}" --arg t "$(now)" '.comments += [{id: (.comments | length + 1), issue: $n, user: "alice", body: $b, created_at: $t}]'
+      ;;
+    "GET pulls")
+      local head state2; head=$(q head); state2=$(q state)
+      out "$(jq -c --arg h "${head#*:}" --arg st "$state2" '[.pulls[] | select(.branch == $h) | select($st == "all" or .state == $st) |
+        {number, state, merged_at, html_url: "https://github.com/x/pull/\(.number)"}]' "$S")" ;;
+    "GET pulls/"*/files)
+      n=${ep#pulls/}; n=${n%%/*}
+      br=$(jq -r --argjson n "$n" '.pulls[] | select(.number == $n) | .branch' "$S")
+      out "$(git --git-dir="$FAKE_ORIGIN" diff --name-only "main...$br" | jq -R '{filename: .}' | jq -sc .)" ;;
+    "GET pulls/"*/reviews)
+      n=${ep#pulls/}; n=${n%%/*}
+      out "$(jq -c --argjson n "$n" '[.reviews[] | select(.pr == $n) | {body, state, submitted_at, user: {login: .user}}]' "$S")" ;;
+    "GET pulls/"*) out "$(pr_json "${ep#pulls/}")" ;;
+    "GET actions/runs")
+      case ${FAKE_CI:-success} in
+        error) exit 1 ;;
+        pending) out '{"total_count":1,"workflow_runs":[{"status":"in_progress","conclusion":null}]}' ;;
+        *) out "{\"total_count\":1,\"workflow_runs\":[{\"status\":\"completed\",\"conclusion\":\"${FAKE_CI:-success}\"}]}" ;;
+      esac ;;
+    *) out '[]' ;;
+  esac
+}
+
+pr_cmd() {
+  local sub=$1; shift
+  local title="" body="" bodyfile="" head="" pr="" merge_sha=""
+  while (($#)); do
+    case $1 in
+      --title) title=$2; shift 2 ;;
+      --body) body=$2; shift 2 ;;
+      --body-file) bodyfile=$2; shift 2 ;;
+      --head) head=$2; shift 2 ;;
+      --match-head-commit) merge_sha=$2; shift 2 ;;
+      --repo|--base) shift 2 ;;
+      --comment|--squash) shift ;;
+      -*) shift ;;
+      *) pr=$1; shift ;;
+    esac
+  done
+  [[ -n $bodyfile ]] && body=$(cat "$bodyfile")
+  case $sub in
+    create)
+      [[ -z ${FAKE_PR_CREATE_FAIL:-} ]] || { echo "GraphQL: Resource not accessible by personal access token (createPullRequest)" >&2; exit 1; }
+      [[ -n $head ]] || head=$(git rev-parse --abbrev-ref HEAD)
+      local n; n=$(jq '.next_pr' "$S"); upd '.next_pr += 1'
+      upd --argjson n "$n" --arg t "$title" --arg b "$body" --arg br "$head" \
+        '.pulls += [{number: $n, title: $t, body: $b, branch: $br, state: "open", merged_at: null}]'
+      echo "https://github.com/$REPO_NAME/pull/$n" ;;
+    review)
+      [[ -z ${FAKE_REVIEW_FAIL:-} ]] || { echo "review refused" >&2; exit 1; }
+      upd --argjson n "$pr" --arg b "$body" --arg t "$(now)" '.reviews += [{pr: $n, user: "alice", state: "COMMENTED", body: $b, submitted_at: $t}]' ;;
+    comment)
+      upd --argjson n "$pr" --arg b "$body" --arg t "$(now)" '.comments += [{id: (.comments | length + 1), issue: $n, user: "alice", body: $b, created_at: $t}]' ;;
+    merge)
+      [[ -z ${FAKE_MERGE_FAIL:-} ]] || { echo "merge refused" >&2; exit 1; }
+      upd --argjson n "$pr" --arg t "$(now)" '(.pulls[] | select(.number == $n)) |= (.state = "closed" | .merged_at = $t)'
+      echo "merged $pr at $merge_sha" >>"$FAKE_DIR/merges.log" ;;
+    *) echo "fake gh: pr $sub not supported" >&2 ;;
+  esac
+}
+
+case ${1:-} in
+  label) exit 0 ;;   # `gh label create ...` (only the log line matters)
+  api) shift; api "$@" ;;
+  repo) echo "$REPO_NAME" ;;
+  pr) shift; pr_cmd "$@" ;;
+  *) echo "fake gh: '$*' not supported" >&2; exit 1 ;;
+esac

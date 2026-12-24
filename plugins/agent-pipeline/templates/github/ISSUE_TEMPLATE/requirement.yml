@@ -1,0 +1,64 @@
+name: Requirement
+description: A requirement agreed with the BA agent. The dev and QA agents work from this.
+title: "[Requirement] "
+labels: ["requirement"]
+body:
+  - type: textarea
+    id: story
+    attributes:
+      label: User story
+      description: One sentence, from the point of view of a real role.
+      placeholder: "As a <role>, I want <what>, so that <benefit>."
+    validations:
+      required: true
+  - type: textarea
+    id: background
+    attributes:
+      label: Background
+      description: Two to four plain sentences. What is the situation today and why does it hurt. No solution, no file names.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: One observable behaviour per line, in plain words (what a person sees or gets). The QA agent checks each of them. No file names, functions, settings keys or commands.
+      placeholder: |
+        - [ ] Given <situation>, when <action>, then <what the person sees or gets>
+        - [ ] Given <situation>, when <action>, then <what the person sees or gets>
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What this issue deliberately does not cover.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        # TODO: replace with the areas of this project
+        - Backend
+        - Frontend
+        - CI / deployment
+        - Docs
+  - type: dropdown
+    id: estimate
+    attributes:
+      label: Estimate (story points)
+      description: Time to a merged, tested PR. 1 to 3 may be merged by the pipeline after QA, 4 and up need a human. A maintainer adds the matching `points-N` label.
+      options:
+        - "1 - about 1 hour"
+        - "2 - about 4 hours"
+        - "3 - about 1 day"
+        - "4 - about 2 days"
+        - "5 - about 3 days"
+        - "6 - about 1 week"
+        - "7 - more than 1 week: split it first"
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: Only if the order matters, for example "Depends on #12" or "Merge after #13".

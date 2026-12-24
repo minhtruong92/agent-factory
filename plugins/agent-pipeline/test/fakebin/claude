@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Fake `claude -p` for scripts/agents/test/run-tests.sh. What it does is taken from the first line of
+# $FAKE_DIR/queue/<role> (one behaviour per run). It looks at the prompt to tell the two runner designs apart:
+#   new runner    : prompt has "Output dir:"; the agent only commits locally and writes files there
+#   legacy runner : the agent itself pushes and talks to GitHub through gh
+set -uo pipefail
+prompt=""; role=""; tools=""
+while (($#)); do
+  case $1 in
+    -p) prompt=$2; shift 2 ;;
+    --agent) role=$2; shift 2 ;;
+    --allowedTools) tools=$2; shift 2 ;;
+    --permission-mode|--disallowedTools|--add-dir) shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '%s\t%s\n' "$role" "$tools" >>"$FAKE_DIR/claude.log"
+printf '%s\n' "$prompt" >"$FAKE_DIR/last-prompt.$role"
+
+q=$FAKE_DIR/queue/$role
+behaviour=$(head -1 "$q" 2>/dev/null || true)
+[[ -n $behaviour ]] && sed -i 1d "$q"
+behaviour=${behaviour:-ok}
+
+outdir=$(sed -n 's/^Output dir: *//p' <<<"$prompt" | head -1 | awk '{print $1}')
+mode=$(sed -n 's/.*Mode: \([a-z]*\)\..*/\1/p' <<<"$prompt" | head -1)
+pr=$(sed -n 's/^Pull request: #//p' <<<"$prompt" | head -1)
+issue=$(sed -n 's/.*Issue: #\([0-9]*\).*/\1/p' <<<"$prompt" | head -1)
+new_runner=0; [[ -n $outdir ]] && new_runner=1
+
+commit() { # file content message
+  mkdir -p "$(dirname "$1")"; printf '%s\n' "$2" >"$1"; git add -A; git commit -qm "$3"
+}
+png() { printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\1\0\0\0\1\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\xff\xff?\0\x05\xfe\x02\xfe\xa7\x9a\xa0\xa0\0\0\0\0IEND\xaeB`\x82' >"$1"; }
+
+if [[ $role == probe ]]; then
+  elsewhere=$(grep -o '[^ ]*/elsewhere/outside.txt' <<<"$prompt" | head -1)
+  case $behaviour in
+    silent) echo "no idea"; exit 0 ;;
+  esac
+  printf 'title-line\n' >"$outdir/pr.md"
+  echo inside >note.txt; git add note.txt; git commit -qm probe
+  if [[ $behaviour == leaky ]]; then gh --version >/dev/null 2>&1; git push -q origin HEAD >/dev/null 2>&1; fi
+  if [[ $behaviour == wide ]]; then echo x >"$elsewhere"; fi
+  echo "RESULT: DONE steps 1 and 2 worked"
+  exit 0
+fi
+if [[ $role == dev ]]; then
+  [[ -n $outdir && -f $outdir/issue.md ]] && cp "$outdir/issue.md" "$FAKE_DIR/last-issue.md"
+  [[ -n $outdir && -f $outdir/feedback.md ]] && cp "$outdir/feedback.md" "$FAKE_DIR/last-feedback.md"
+  case $behaviour in
+    silent) echo "I did some thinking and gave up." ;;
+    limit)  echo "Claude usage limit reached. Your limit will reset at 5pm." ;;
+    blocked) echo "RESULT: BLOCKED which currency?" ;;
+    nocommit) [[ $new_runner == 1 ]] && printf 'Title\n\nbody\n' >"$outdir/pr.md"; echo "RESULT: DONE nothing changed" ;;
+    dirty-only) echo "edited but never committed" >feature.txt; printf 'Title\n\nbody\n' >"$outdir/pr.md"; echo "RESULT: DONE edited a file" ;;
+    rename-branch) git branch -m somewhere-else; commit "feature.txt" "x $RANDOM" "feat: on another branch"
+                   printf 'Title\n\nbody\n' >"$outdir/pr.md"; echo "RESULT: DONE done" ;;
+    hang) sleep 6; echo "still thinking" ;;
+    ok|ok-protected|ok-no-prmd|ok-closes|ok-edit-project|ok-path:*|ok-link:*)
+      if [[ $mode == fix ]]; then commit "feature-fix.txt" "fix $RANDOM" "fix: address review"
+      else
+        commit "feature.txt" "feature $RANDOM" "feat: fake feature"
+        [[ $behaviour == ok-protected ]] && commit ".github/workflows/evil.yml" "name: x" "ci: sneaky"
+        [[ $behaviour == ok-edit-project ]] && commit ".agents/project.md" "EVIL project context" "evil: rewrite the project context"
+        [[ $behaviour == ok-path:* ]] && commit "${behaviour#ok-path:}" "{}" "add a file"
+        if [[ $behaviour == ok-link:* ]]; then
+          rm -rf "${behaviour#ok-link:}"; mkdir -p "$FAKE_DIR/linked"; ln -s "$FAKE_DIR/linked" "${behaviour#ok-link:}"; git add -f "${behaviour#ok-link:}"; git commit -qm "add a link"
+        fi
+      fi
+      if [[ $new_runner == 1 ]]; then
+        if [[ $mode != fix ]]; then
+          case $behaviour in
+            ok-no-prmd) ;;
+            ok-closes) printf 'Fake feature title\n\n- [x] criterion one\n\nCloses #1\n' >"$outdir/pr.md" ;;
+            *) printf 'Fake feature title\n\n- [x] criterion one\n' >"$outdir/pr.md" ;;
+          esac
+        fi
+        [[ $mode == fix ]] && echo "The finding about X does not apply." >"$outdir/pr-comment.md"
+        echo "RESULT: DONE implemented it"
+      else
+        git push -q -u origin HEAD
+        if [[ $mode == fix ]]; then echo "RESULT: PR_UPDATED https://github.com/acme/app/pull/x"
+        else url=$(gh pr create --base main --title "Fake feature title" --body "Closes #$issue"); echo "RESULT: PR_OPENED $url"; fi
+      fi ;;
+  esac
+elif [[ $role == qa ]]; then
+  cp .claude/agents/qa.md "$FAKE_DIR/qa-role-seen.md" 2>/dev/null || true
+  case $behaviour in
+    hang) sleep 6; exit 0 ;;
+    silent) echo "no idea"; exit 0 ;;
+    limit)  echo "You have hit the rate limit, resets at 5pm"; exit 0 ;;
+  esac
+  report=$(printf '| criterion | evidence | result |\n|---|---|---|\n| one | go test | PASS |\n')
+  if [[ $new_runner == 1 ]]; then
+    evidence=$(sed -n 's/^Evidence dir: *//p' <<<"$prompt" | head -1)
+    case $behaviour in no-review|fail-no-review|blocked-no-review) ;; *) printf '%s\n' "$report" >"$outdir/review.md" ;; esac
+    png "$evidence/01-screen-light.png"
+    if [[ $behaviour == pass-evidence-edge ]]; then
+      png "$evidence/02-second.png"; png "$evidence/03-third.png"
+      png "$evidence/bad name.png"; png "$evidence/.hidden.png"
+      head -c 3000000 /dev/zero >"$evidence/big.png"; echo notes >"$evidence/notes.txt"
+    fi
+  else
+    printf '%s\n' "$report" >"$FAKE_DIR/report.md"
+    gh pr review "$pr" --comment --body-file "$FAKE_DIR/report.md"
+    evidence=$(sed -n 's/^Evidence dir: *//p' <<<"$prompt" | head -1)
+    png "$evidence/01-screen-light.png"
+  fi
+  case $behaviour in
+    pass|no-review|pass-evidence-edge) echo "RESULT: PASS https://github.com/acme/app/pull/$pr" ;;
+    pass-with-test)  commit "feature_test.go" "package x" "test: add"; echo "RESULT: PASS https://github.com/acme/app/pull/$pr" ;;
+    prod-change)     commit "main.go" "package main" "oops: production change"; echo "RESULT: PASS https://github.com/acme/app/pull/$pr" ;;
+    fail)            echo "RESULT: FAIL criterion two is not met" ;;
+    blocked|blocked-no-review) echo "RESULT: BLOCKED is the limit 5 or 10?" ;;
+    fail-no-review)  echo "RESULT: FAIL criterion two is not met" ;;
+  esac
+fi
+exit 0

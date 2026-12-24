@@ -1,0 +1,7 @@
+{
+  "name": "agent-pipeline",
+  "description": "A BA → Dev → QA pipeline on GitHub issues. Three agents plus a runner that owns labels, pushes, pull requests, QA reviews and the merge of small, green PRs. Runs on Claude Code or GitHub Copilot CLI. Includes /agent-pipeline:init to set it up in any repository.",
+  "author": { "name": "minhtruong92" },
+  "repository": "https://github.com/minhtruong92/agent-factory",
+  "keywords": ["agents", "github", "issues", "qa", "pipeline"]
+}

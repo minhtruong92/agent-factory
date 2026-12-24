@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Fake `copilot` for test/run-tests.sh. It is strict about how it is called, the way the real CLI is: an unknown flag or
+# agent name fails. It records the call, then plays the same behaviours as the fake claude ($FAKE_DIR/queue/<role>).
+set -uo pipefail
+case "${1:-} ${2:-}" in
+  "--version "*) echo "GitHub Copilot CLI 0.0.0-fake."; exit 0 ;;
+  "plugin list")
+    if [[ -n ${FAKE_COPILOT_PLUGIN:-} ]]; then jq -nc --arg p "$FAKE_COPILOT_PLUGIN" '[{name: "agent-pipeline", enabled: true, rootPath: $p}]'
+    else echo '[]'; fi
+    exit 0 ;;
+esac
+HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+
+prompt=""; agent=""; allow=""; deny=""; adddir=""; flags=()
+while (($#)); do
+  case $1 in
+    -p) prompt=$2; shift 2 ;;
+    --agent) agent=$2; flags+=("--agent $2"); shift 2 ;;
+    --add-dir) adddir=$2; flags+=("--add-dir $2"); shift 2 ;;
+    --allow-tool=*) allow=${1#*=}; flags+=("$1"); shift ;;
+    --deny-tool=*) deny=${1#*=}; flags+=("$1"); shift ;;
+    -s|--no-ask-user|--no-auto-update|--disable-builtin-mcps|--disallow-temp-dir|--secret-env-vars=*) flags+=("$1"); shift ;;
+    *) echo "error: unknown option '$1'" >&2; exit 1 ;;
+  esac
+done
+
+file=.github/agents/$agent.agent.md
+if [[ ! -f $file ]] || [[ $(sed -n 's/^name: *//p' "$file" | head -1) != "$agent" ]]; then echo "No such agent: $agent" >&2; exit 1; fi
+role=${agent#agent-pipeline-}
+{ echo "== $role"; printf '%s\n' "${flags[@]}"; } >>"$FAKE_DIR/copilot.flags"
+printf 'COPILOT_ALLOW_ALL=%s\nCOPILOT_ASSISTED_APPROVAL=%s\n' "${COPILOT_ALLOW_ALL-unset}" "${COPILOT_ASSISTED_APPROVAL-unset}" >"$FAKE_DIR/copilot.env"
+cp "$file" "$FAKE_DIR/copilot-role.$role"
+if [[ $role == qa ]]; then cp "$file" "$FAKE_DIR/qa-role-seen.md"; fi
+
+# Behaviours that only differ in what the real Copilot prints and how it exits.
+q=$FAKE_DIR/queue/$role
+note() { [[ -n $q ]] && sed -i 1d "$q"; printf '%s\t%s\n' "$role" "$allow" >>"$FAKE_DIR/claude.log"; }
+case $(head -1 "$q" 2>/dev/null || true) in
+  limit)  note; echo "You've hit your rate limit. Please wait for your limit to reset" >&2; exit 1 ;;
+  quota)  note; echo "402 You have no quota" >&2; exit 1 ;;
+  credits) note; echo "You've run out of your AI credits. Manage budget: https://github.com/settings/copilot/features" >&2; exit 1 ;;
+  mentions-limit) note; echo "I looked at the rate limit middleware and ran out of ideas."; exit 0 ;;
+esac
+exec bash "$HERE/claude" -p "$prompt" --agent "$role" --allowedTools "$allow" --disallowedTools "$deny" --add-dir "$adddir"

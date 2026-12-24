@@ -1,0 +1,91 @@
+# agent-pipeline
+
+A **BA → Dev → QA** pipeline on GitHub issues, as a plugin for Claude Code and GitHub Copilot CLI. You talk to the BA agent and approve
+requirements; a runner script then lets a dev agent implement each approved issue and a QA agent verify it, with
+evidence (screenshots, a criterion-by-criterion review). You stay in control of two gates: approving requirements, and
+merging anything bigger than 3 story points.
+
+What the plugin gives you:
+
+| Part | What it is |
+|---|---|
+| `agents/ba.md`, `dev.md`, `qa.md` | The three roles. Nothing in them names a language, framework or branch. |
+| `scripts/run.sh` | The runner: owns labels, pushes, pull requests, QA reviews, screenshots, merging of small green PRs. Agents have no `gh` and cannot push. |
+| `scripts/init.sh`, skill `/agent-pipeline:init` | Sets the pipeline up in any repository (Go, Node, Python or generic presets). |
+| skill `/agent-pipeline:doctor`, `run.sh doctor`, `run.sh selftest` | Checks before running: tools, logins, branch, labels, and what the real agent CLI is allowed to do. |
+| `templates/` | Issue form, PR template, per-stack settings, project notes skeleton, launcher. |
+| `test/run-tests.sh` | Checks of the runner, init and launcher, run once per CLI with a fake `gh`, `claude` and `copilot` (no network). |
+
+The rules live **outside the project repository** (in the plugin), so a pull request cannot rewrite the instructions
+or the settings of the agent that reviews it. Full description, state machine and limits: [`docs/pipeline.md`](docs/pipeline.md).
+
+## Install
+
+Installation for Claude Code and GitHub Copilot CLI, and how to set up a first project, are in the
+[repository README](../../README.md).
+
+## Claude Code or GitHub Copilot CLI
+
+The same plugin, roles, runner and project files work with both. `AGENT_CLI` picks the CLI that runs the dev and QA
+agents: `claude` (default) or `copilot`. Set it in the project's `.agents/config`, or for one run:
+`AGENT_CLI=copilot scripts/agents/run.sh once`.
+
+Things that differ on Copilot CLI:
+
+- **Login.** Copilot uses `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` before its stored login. If you export
+  one of the last two for `gh`, give it the Copilot Requests permission or set `COPILOT_GITHUB_TOKEN`.
+- **Permissions.** The runner translates its allowlist (`Bash(git status:*)` becomes `shell(git status:*)`), turns the
+  built-in GitHub MCP server and the temp directory off, and removes `COPILOT_ALLOW_ALL` from the run. Copilot also
+  runs commands it recognises as read-only without asking, and applies approvals you saved earlier in
+  `~/.copilot/permissions-config.json`; the deny rules (`gh`, `git push`, `rm`, ...) still win. `selftest` shows what
+  is true on your machine.
+- **Model.** The roles name none. Set `COPILOT_MODEL` to choose one.
+- **Instructions.** Copilot also reads the project's `CLAUDE.md` and `AGENTS.md`.
+
+## Set it up in a project
+
+In the project's repository, in Claude Code or Copilot CLI: `/agent-pipeline:init`. It writes the files below, then fills in
+`.agents/project.md` from your README, CI and Makefile, and asks you about anything it cannot tell.
+Without the skill: `bash <plugin dir>/scripts/init.sh [--stack go|node|python|generic] [--base-branch main] [--cli claude|copilot]`.
+
+| Created in the project | Holds |
+|---|---|
+| `.agents/config` | Branch, which commands agents may run, protected paths, which files QA may add. Plain `KEY=value`, never executed. |
+| `.agents/project.md` | What the project is, how to run checks, risky areas, how QA takes screenshots. Given to every agent. |
+| `.github/ISSUE_TEMPLATE/requirement.yml`, `PULL_REQUEST_TEMPLATE.md` | The issue form the BA follows and the PR layout. |
+| `scripts/agents/run.sh` | A launcher that finds the plugin (`$AGENT_PIPELINE_HOME`, then the installed plugin) and runs it. |
+
+Commit these through a pull request: they are protected paths, so a human merges them.
+
+## Use
+
+```bash
+claude --agent agent-pipeline:ba      # describe what you want; the BA drafts issues, you approve them
+scripts/agents/run.sh labels          # once per repository
+scripts/agents/run.sh doctor          # before every session of work; must end with "All required checks passed"
+scripts/agents/run.sh                 # the loop: dev, QA, auto-merge of 1-3 point issues, until the queue is empty
+scripts/agents/run.sh status | once | sync | reset N | selftest
+```
+
+## What is not verified
+
+- A whole cycle with a real model on real GitHub issues. The tests prove the runner's logic; `selftest` proves the
+  few assumptions about the agent CLI; only a live run shows whether the role instructions get the work done.
+- The permission allowlist is a guard rail, not a sandbox (see `selftest`). Run it where that is acceptable.
+- **Copilot with a real GitHub-hosted model.** The flags, permissions, plugin install and one dev → QA cycle were
+  checked with the real Copilot CLI 1.0.129 on Linux, offline, against a scripted stand-in model and a fake `gh`. Not
+  checked: real Copilot models following the roles, the exact wording of GitHub's quota errors, macOS. Run `selftest`,
+  then one small issue with `AUTO_MERGE=0`. Starting the skills with a slash command in interactive Copilot CLI is
+  also unchecked.
+- Other agent CLIs (Codex, Gemini) are not supported.
+- Cloud runners are not supported yet: attempt counters live in `.agent-state/` on the machine that runs it.
+
+## Layout
+
+```
+.claude-plugin/plugin.json   manifest             agents/    ba, dev, qa
+scripts/run.sh               the runner           skills/    init, doctor
+scripts/init.sh              project setup        templates/ presets, project.md, GitHub templates, launcher
+scripts/setup-labels.sh      (via run.sh labels)  test/      run-tests.sh, fakebin/, fixtures/
+docs/pipeline.md             full documentation
+```
