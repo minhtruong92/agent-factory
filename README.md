@@ -147,12 +147,13 @@ default branch. If `init` ran before this file existed, run it again: it keeps y
 ### Copilot cloud sandbox
 
 A cloud sandbox does not load plugins, so there is no `/af:run` there. Open the session's **terminal** and start the
-runner from a clone of this repository. The project must have been set up with `init.sh` already. **This has not been
-tried in a real sandbox**; `run.sh doctor` and `run.sh selftest` show what is missing.
+runner from a clone of this repository. The project must have been set up with `init.sh` already. **A full run has not been
+tried in a real sandbox yet**; `run.sh doctor` and `run.sh selftest` show what is missing.
 
 ```bash
 unset GH_TOKEN GITHUB_TOKEN        # log in as yourself, so the pull requests and issues are handled by your account
-gh auth login
+unset GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM   # the sandbox points them at /dev/null; writing there breaks it
+BROWSER=true gh auth login --web            # enter the code at github.com/login/device on your own machine
 gh auth setup-git
 command -v copilot || npm install -g @github/copilot
 copilot login
@@ -164,8 +165,8 @@ scripts/agents/run.sh selftest
 scripts/agents/run.sh
 ```
 
-Logging in inside the session keeps your tokens out of the repository's **Agents** secrets, which every cloud session
-on that repository receives.
+Run the runner from that same terminal, so it gets the same git settings. Logging in inside the session keeps your
+tokens out of the repository's **Agents** secrets, which every cloud session on that repository receives.
 
 ### GitHub Actions
 
