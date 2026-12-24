@@ -43,7 +43,14 @@ new_env() {
   NAME=$1; local points=${2:-5} d=$ROOT_TMP/$TEST_CLI/$1
   mkdir -p "$d/fake/queue"
   git init -q --bare -b main "$d/origin.git"
-  printf '#!/bin/sh\n[ -e "%s/reject-push" ] && { echo "push refused by the test hook" >&2; exit 1; }\nexit 0\n' "$d" >"$d/origin.git/hooks/pre-receive"
+  # reject-push refuses every push; reject-issue-push only the branches of issues
+  cat >"$d/origin.git/hooks/pre-receive" <<HOOK
+#!/bin/sh
+refs=\$(cat)
+[ -e "$d/reject-push" ] && { echo "push refused by the test hook" >&2; exit 1; }
+if [ -e "$d/reject-issue-push" ] && echo "\$refs" | grep -q refs/heads/agent/issue-; then echo "refused" >&2; exit 1; fi
+exit 0
+HOOK
   chmod +x "$d/origin.git/hooks/pre-receive"
   git init -q -b main "$d/repo"
   ( cd "$d/repo"
@@ -486,12 +493,36 @@ t_status_and_reset_skip_the_checks() {
 # ---- the runner pushes, opens the PR and posts: what can go wrong -----------------------------------------------
 t_push_failure() {
   only_new || return 0
-  new_env push-fails 5; queue dev ok; touch "$E/reject-push"
+  new_env push-fails 5; queue dev ok; touch "$E/reject-issue-push"
   run_once
   eq "label put back" "$(labels)" "points-5,ready"
   has "reason" "$(comments)" "git push of agent/issue-1 failed"
   eq "no PR" "$(prs)" 0
   eq "attempt charged" "$(count dev)" 1
+}
+
+t_nothing_can_be_pushed_stops_the_run_without_charging() {
+  only_new || return 0
+  new_env push-refused 5; queue dev ok ok; touch "$E/reject-push"
+  run_once loop
+  eq "stopped with an error" "$RC" 4
+  eq "label put back" "$(labels)" "points-5,ready"
+  eq "not charged" "$(count dev)" 0
+  eq "the agent ran once" "$(agent_runs)" 1
+  has "says why" "$OUTPUT" "cannot push any agent/* branch"
+}
+
+# A cloud clone often follows only the default branch, so `git fetch origin main` leaves origin/main alone.
+t_clone_that_follows_another_branch() {
+  only_new || return 0
+  new_env narrow-clone 2; queue dev ok
+  ( cd "$REPO_DIR" && git push -q origin main:refs/heads/trunk \
+    && git config --replace-all remote.origin.fetch '+refs/heads/trunk:refs/remotes/origin/trunk' && git update-ref -d refs/remotes/origin/main )
+  git clone -q "$ORIGIN" "$E/other" && ( cd "$E/other" && git switch -q main 2>/dev/null; echo newer >newer.txt && git add newer.txt && git commit -qm newer && git push -q origin main )
+  ( cd "$REPO_DIR" && git pull -q origin main )
+  run_once
+  eq "the developer ran on the newest base" "$(git --git-dir="$ORIGIN" show agent/issue-1:newer.txt 2>&1)" newer
+  eq "handed to QA" "$(labels)" "in-review,points-2"
 }
 
 t_pr_creation_failure_then_retry() {
@@ -1152,8 +1183,9 @@ t_run_handles_up_to_200_items_by_default() {
   OUTPUT=$(cd "$REPO_DIR" && env -u MAX_ACTIONS PATH="$HERE/fakebin:$PATH" FAKE_DIR="$FAKE" FAKE_ORIGIN="$ORIGIN" REPO=acme/app ALLOWED_AUTHORS=alice \
     DRY_RUN=1 "$RUNNER" 2>&1)
   has "default" "$OUTPUT" "max_actions=200"
-  check "the run skill says the same number" grep -q 'after 200' "$SRC/skills/run/SKILL.md"
-  check "only the user can start the run skill" grep -q '^disable-model-invocation: true' "$SRC/skills/run/SKILL.md"
+  check "the run skill says the same number" grep -q '200 jobs' "$SRC/skills/run/SKILL.md"
+  # a scheduled session asks for the pipeline in words, so the model must be able to start the skill
+  hasnt "a scheduled prompt can start the run skill" "$(cat "$SRC/skills/run/SKILL.md")" "disable-model-invocation"
 }
 
 t_manifests_are_valid() {
@@ -1253,6 +1285,123 @@ t_selftest_fails_without_a_result_line() {
   run_once selftest
   eq "exit code" "$RC" 1
   has "says what is wrong" "$OUTPUT" "no RESULT line from the agent"
+}
+
+# ---- session mode: a Claude Code or Copilot session hands the jobs to its own sub-agents ----------------------
+job()  { sed -n "s/^$1=//p" <<<"$OUTPUT" | head -1; }
+out_of_job() { sed -n 's/^Output dir: //p' "$(job PROMPT_FILE)"; }
+dev_work() { # what a developer sub-agent does in its worktree
+  local d out; d=$(job DIR); out=$(out_of_job)
+  # never write anywhere but in the job's own folders: an empty path would mean wherever this script runs
+  [[ $d == "$ROOT_TMP"/* && $out == "$ROOT_TMP"/* ]] || { bad "no dev job to work on (DIR='$d')"; return; }
+  ( cd "$d" && echo "work $RANDOM" >>feature.txt && git add feature.txt && git commit -qm "feat: the work" )
+  printf 'Add the feature\n\n- [x] done\n' >"$out/pr.md"
+}
+qa_work() {
+  local out; out=$(out_of_job)
+  [[ $out == "$ROOT_TMP"/* ]] || { bad "no QA job to work on"; return; }
+  printf 'All criteria pass.\n' >"$out/review.md"
+}
+
+t_session_small_issue_from_ready_to_merged() {
+  new_env session-small 2
+  run_once next
+  eq "a dev job" "$(job ACTION)" dev
+  eq "claimed" "$(labels)" "in-progress,points-2"
+  has "role of the plugin" "$(job ROLE_FILE)" "agents/dev.md"
+  has "told to stay in its worktree" "$(cat "$(job PROMPT_FILE)")" "Work only inside your working directory"
+  dev_work; run_once finish 1 "RESULT: DONE added it"
+  eq "exit code" "$RC" 0
+  eq "handed to QA" "$(labels)" "in-review,points-2"
+  eq "one pull request" "$(prs)" 1
+  run_once next
+  eq "a qa job" "$(job ACTION)" qa
+  eq "taken" "$(labels)" "in-progress,in-review,points-2"
+  qa_work; run_once finish 1 "RESULT: PASS"
+  eq "merged by the runner" "$(merged)" 1
+  eq "closed" "$(istate)" closed
+  eq "no agent CLI was started" "$(agent_runs)" 0
+  run_once next; eq "nothing left" "$(job ACTION)" idle
+}
+
+t_session_prompt_in_a_copilot_sandbox_asks_for_the_co_author_line() {
+  new_env session-coauthor 2
+  EXTRA_ENV=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gpg.program GIT_CONFIG_VALUE_0=/tmp/copilot-supervisor-gpg-sign-1/wrapper.sh)
+  run_once next
+  has "co-author line" "$(cat "$(job PROMPT_FILE)")" "Co-authored-by: copilot-swe-agent[bot]"
+  new_env session-no-coauthor 2; run_once next
+  hasnt "only there" "$(cat "$(job PROMPT_FILE)")" "Co-authored-by"
+}
+
+t_session_big_issue_waits_for_a_human() {
+  new_env session-big 5
+  run_once next; dev_work; run_once finish 1 "RESULT: DONE added it"
+  run_once next; qa_work; run_once finish 1 "RESULT: PASS"
+  eq "not merged" "$(merged)" 0
+  eq "your turn" "$(labels)" "points-5,qa-passed"
+}
+
+t_session_result_on_stdin_and_the_same_job_again() {
+  new_env session-again 2
+  run_once next; local first; first=$(job PROMPT_FILE)
+  run_once next; eq "same job, not a new one" "$(job PROMPT_FILE)" "$first"
+  eq "one attempt" "$(count dev)" 1
+  dev_work
+  run_once finish 9 "RESULT: DONE x"; eq "another issue is refused" "$RC" 1
+  OUTPUT=$(cd "$REPO_DIR" && printf 'some notes\nRESULT: DONE added `it` "now"\n' | env PATH="$HERE/fakebin:$PATH" FAKE_DIR="$FAKE" FAKE_ORIGIN="$ORIGIN" REPO=acme/app ALLOWED_AUTHORS=alice "$RUNNER" finish 1 2>&1)
+  eq "read from stdin" "$(labels)" "in-review,points-2"
+}
+
+t_session_no_result_is_a_failed_run_and_abort_is_not() {
+  new_env session-noresult 2
+  run_once next; run_once finish 1 ""
+  eq "back in the queue" "$(labels)" "points-2,ready"
+  eq "charged" "$(count dev)" 1
+  has "says so" "$(comments)" "produced no result."
+  run_once next; run_once abort 1
+  eq "exit code" "$RC" 0
+  eq "label restored" "$(labels)" "points-2,ready"
+  eq "not charged" "$(count dev)" 1
+}
+
+t_session_publishes_nothing_when_the_agent_pushed_itself() {
+  new_env session-pushed 2
+  run_once next; dev_work
+  ( cd "$(job DIR)" && git push -q origin HEAD:refs/heads/agent/issue-1 )
+  run_once finish 1 "RESULT: DONE pushed it myself"
+  eq "a human looks" "$(labels)" "needs-human,points-2"
+  eq "no pull request" "$(prs)" 0
+}
+
+t_session_stops_when_the_platform_refuses_the_push() {
+  new_env session-refused 2
+  run_once next; dev_work; touch "$E/reject-push"
+  run_once finish 1 "RESULT: DONE added it"
+  eq "finish fails" "$RC" 4
+  eq "label put back" "$(labels)" "points-2,ready"
+  eq "not charged" "$(count dev)" 0
+  rm "$E/reject-push"; run_once next
+  eq "a fresh job afterwards" "$(job ACTION)" dev
+}
+
+t_session_leaves_another_sessions_issue_alone() {
+  new_env session-busy 2
+  jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.issues[0].labels = ["points-2","in-progress"] | .issues[0].updated_at = $now' "$FAKE/state.json" >"$FAKE/s" && mv "$FAKE/s" "$FAKE/state.json"
+  run_once next
+  eq "busy" "$(job ACTION)" busy
+  jq '.issues[0].updated_at = "2020-01-01T00:00:00Z"' "$FAKE/state.json" >"$FAKE/s" && mv "$FAKE/s" "$FAKE/state.json"
+  run_once next
+  eq "one left behind is picked up again" "$(job ACTION)" dev
+  eq "claimed again" "$(labels)" "in-progress,points-2"
+}
+
+t_session_doctor_needs_no_agent_cli() {
+  new_env session-doctor 2
+  EXTRA_ENV=(); OUTPUT=$(cd "$REPO_DIR" && env PATH="$HERE/fakebin:$PATH" FAKE_DIR="$FAKE" FAKE_ORIGIN="$ORIGIN" REPO=acme/app ALLOWED_AUTHORS=alice "$RUNNER" doctor session 2>&1); RC=$?
+  eq "exit code" "$RC" 0
+  has "says which mode" "$OUTPUT" "session mode"
+  hasnt "no CLI check" "$OUTPUT" "claude found"
+  hasnt "no CLI check either" "$OUTPUT" "copilot found"
 }
 
 for TEST_CLI in $CLIS; do

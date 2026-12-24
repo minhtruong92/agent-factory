@@ -10,10 +10,10 @@ What the plugin gives you:
 | Part | What it is |
 |---|---|
 | `agents/ba.md`, `dev.md`, `qa.md` | The three roles. Nothing in them names a language, framework or branch. |
-| `scripts/run.sh` | The runner: owns labels, pushes, pull requests, QA reviews, screenshots, merging of small green PRs. Agents have no `gh` and cannot push. |
+| `scripts/run.sh` | The runner: owns labels, pushes, pull requests, QA reviews, screenshots, merging of small green PRs. |
 | `scripts/init.sh`, skill `/af:init` | Sets the pipeline up in any repository (Go, Node, Python or generic presets). |
 | skill `/af:ba` | The BA agent inside the current conversation, also in a cloud session. |
-| skill `/af:run` | Starts the runner loop: dev and QA take turns until no issue is left (at most 200 agent runs). |
+| skill `/af:run` | The current session gives each job to a dev or QA **sub-agent** until no issue is left (at most 200 jobs). No extra CLI or login. |
 | skill `/af:doctor`, `run.sh doctor`, `run.sh selftest` | Checks before running: tools, logins, branch, labels, and what the real agent CLI is allowed to do. |
 | `templates/` | Issue form, PR template, per-stack settings, project notes skeleton, launcher. |
 | `test/run-tests.sh` | Checks of the runner, init and launcher, run once per CLI with a fake `gh`, `claude` and `copilot` (no network). |
@@ -28,8 +28,9 @@ Installation for Claude Code and GitHub Copilot CLI, and how to set up a first p
 
 ## Claude Code or GitHub Copilot CLI
 
-The same plugin, roles, runner and project files work with both. `AGENT_CLI` picks the CLI that runs the dev and QA
-agents: `claude` (default) or `copilot`. Set it in the project's `.agents/config`, or for one run:
+The same plugin, roles, runner and project files work with both. With `/af:run` the agents are sub-agents of the
+session you are in, so there is nothing to choose. For the loop in a terminal (`run.sh`), `AGENT_CLI` picks the CLI that
+runs the dev and QA agents: `claude` (default) or `copilot`. Set it in the project's `.agents/config`, or for one run:
 `AGENT_CLI=copilot scripts/agents/run.sh once`.
 
 Things that differ on Copilot CLI:
@@ -69,6 +70,16 @@ scripts/agents/run.sh                 # the loop: dev, QA, auto-merge of 1-3 poi
 scripts/agents/run.sh status | once | sync | reset N | selftest
 ```
 
+## Two ways to run
+
+| | `/af:run` in a session | `scripts/agents/run.sh` in a terminal or CI |
+|---|---|---|
+| Who runs dev and QA | sub-agents of the session | a new `claude -p` / `copilot -p` for each job |
+| Login | the session's own | the CLI must be logged in |
+| What keeps agents away from GitHub | their instructions; the runner also refuses to publish if the branch or PR changed under it | a command allowlist: no `gh`, no `git push`, no token |
+
+The second one is stricter. Use it where an agent must not be able to reach GitHub at all.
+
 ## What is not verified
 
 - A whole cycle with a real model on real GitHub issues. The tests prove the runner's logic; `selftest` proves the
@@ -83,7 +94,11 @@ scripts/agents/run.sh status | once | sync | reset N | selftest
 - **The cloud.** Checked in a Claude Code cloud session: `selftest` passes with the real `claude`, `gh api` reads work
   and `gh pr` / `gh issue` are refused there. Not checked: creating a pull request, posting a review and merging from a
   cloud session; getting `af` there from a claude.ai account; Copilot loading the plugin in a session on GitHub
-  Actions; the runner in a Copilot cloud sandbox; `/af:run` in a real session; the GitHub Actions workflow. Try each on one small issue with `AUTO_MERGE=0`.
+  Actions; `/af:run` in a cloud session or a scheduled run; the runner in a Copilot cloud sandbox; the GitHub Actions
+  workflow. Try each on one small issue with `AUTO_MERGE=0`.
+- **`/af:run`.** Checked with the real Claude Code 2.1.358 on Linux: one session took two issues through dev and QA with
+  `af:dev` and `af:qa` sub-agents, merged the small one and left the big one in `qa-passed` (fake `gh`, local origin).
+  Not checked: the same with Copilot.
 
 ## Layout
 
