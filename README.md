@@ -5,9 +5,9 @@ plugin marketplace: add it once on a machine, then install any plugin from it.
 
 | Plugin | What it does |
 |---|---|
-| [`agent-pipeline`](plugins/agent-pipeline/) | A BA → Dev → QA pipeline on GitHub issues. |
+| [`af`](plugins/af/) | A BA → Dev → QA pipeline on GitHub issues (the "agent pipeline"). Commands are `/af:init`, `/af:ba`, `/af:doctor`. |
 
-## How agent-pipeline works
+## How af works
 
 ```
 you + BA agent  ──▶  Dev agent  ──▶  QA agent  ──▶  merge
@@ -16,11 +16,11 @@ you + BA agent  ──▶  Dev agent  ──▶  QA agent  ──▶  merge
 
 You describe what you want to the BA agent and approve the issues it drafts. A runner script then lets a Dev agent
 implement each approved issue and a QA agent verify it. The runner is the only thing that writes to GitHub; the agents
-have no `gh` and cannot push. See [the full description](plugins/agent-pipeline/docs/pipeline.md).
+have no `gh` and cannot push. See [the full description](plugins/af/docs/pipeline.md).
 
 ## Requirements
 
-- macOS or Linux (Windows is not tested).
+- macOS or Linux (Windows is not tested), or a cloud: see [Run it in the cloud](#run-it-in-the-cloud).
 - [Claude Code](https://code.claude.com) or [GitHub Copilot CLI](https://github.com/github/copilot-cli), logged in.
 - `gh` (logged in with `gh auth login`), `git`, `jq`.
 - macOS: `brew install gh jq coreutils` (`coreutils` provides the time limit for agent runs).
@@ -33,11 +33,11 @@ A plugin is installed per machine and user, so repeat this on every machine or a
 
 ```bash
 claude plugin marketplace add minhtruong92/agent-factory
-claude plugin install agent-pipeline@agent-factory
+claude plugin install af@agent-factory
 claude plugin list
 ```
 
-`claude plugin list` must show `agent-pipeline@agent-factory`. Restart Claude Code if it was already open.
+`claude plugin list` must show `af@agent-factory`. Restart Claude Code if it was already open.
 
 ### GitHub Copilot CLI
 
@@ -45,7 +45,7 @@ claude plugin list
 npm install -g @github/copilot
 copilot login
 copilot plugin marketplace add minhtruong92/agent-factory
-copilot plugin install agent-pipeline@agent-factory
+copilot plugin install af@agent-factory
 copilot plugin list
 ```
 
@@ -58,19 +58,19 @@ Run these inside the repository of the project.
 With Claude Code, open `claude` and run:
 
 ```
-/agent-pipeline:init
+/af:init
 ```
 
 With Copilot CLI, run the script of the installed plugin:
 
 ```bash
-bash ~/.copilot/installed-plugins/agent-factory/agent-pipeline/scripts/init.sh --cli copilot
+bash ~/.copilot/installed-plugins/agent-factory/af/scripts/init.sh --cli copilot
 ```
 
-If you set `COPILOT_HOME`, use that folder instead of `~/.copilot`. The script detects the stack (Go, Node, Python or generic). Options: `--stack`, `--base-branch`, `--cli`.
+If you set `COPILOT_HOME`, use that folder instead of `~/.copilot`. The script detects the stack (Go, Node, Python or generic). Options: `--stack`, `--base-branch`, `--cli`, `--actions`.
 
 **2. Complete `.agents/project.md`** (what the project is, how to run the checks, risky areas, how to take
-screenshots) and check `.agents/config`. The `/agent-pipeline:init` skill fills these in for you; after the script,
+screenshots) and check `.agents/config`. The `/af:init` skill fills these in for you; after the script,
 do it by hand or ask your agent to.
 
 **3. Merge the new files into the base branch through a pull request.** The runner reads its rules from your local
@@ -99,8 +99,8 @@ Read the pull request, the QA review and the logs in `.agent-state/logs/` before
 Write requirements with the BA agent:
 
 ```bash
-claude --agent agent-pipeline:ba          # Claude Code
-copilot --agent=agent-pipeline:ba         # Copilot CLI
+claude --agent af:ba          # Claude Code
+copilot --agent=af:ba         # Copilot CLI
 ```
 
 Then let the pipeline work:
@@ -114,18 +114,80 @@ Each run uses the account that is logged in on that machine, so it counts agains
 
 To switch a project between the two CLIs, set `AGENT_CLI=claude` or `AGENT_CLI=copilot` in `.agents/config`.
 
+## Run it in the cloud
+
+| Where | What works there |
+|---|---|
+| Claude Code cloud session (claude.ai/code) | Everything: `/af:init`, `/af:ba`, and the runner with `AGENT_CLI=claude`. |
+| Copilot cloud agent | The plugin's agents and skills are loaded. **The runner loop does not run there**: the agent can push only its own branch and cannot merge. |
+| GitHub Actions | The runner loop, unattended, with `AGENT_CLI=claude` or `copilot`. |
+
+### Claude Code cloud session
+
+A cloud session does not see plugins installed on your computer, and does not add marketplaces that a repository
+declares. Add the plugin to your claude.ai account once: at
+[claude.ai/customize/plugins](https://claude.ai/customize/plugins) add the marketplace `minhtruong92/agent-factory`,
+turn on `af`, then start a new session on your project. There:
+
+1. `/af:init` (once), and merge the new files into the base branch.
+2. `/af:ba` to write requirements.
+3. To run the pipeline, ask Claude: "switch to `main`, pull, and run `scripts/agents/run.sh` in the background. It may
+   push `agent/*` branches, open pull requests and merge as the pipeline decides." Say that explicitly: a cloud session
+   otherwise keeps to its own branch.
+
+`gh`, `git`, `jq` and Chrome are preinstalled, and `gh` is already logged in as you. The machine is thrown away after a
+while; the attempt counters are on the issues, so nothing important is lost. If it stops in the middle of a run, an
+issue can stay `in-progress`: put `ready` or `needs-fix` back.
+
+### Copilot cloud agent
+
+`init.sh` writes `.github/copilot/settings.json`, which turns `af` on for Copilot in this repository. Merge it into the
+default branch. If `init` ran before this file existed, run it again: it keeps your other files.
+
+### GitHub Actions
+
+```bash
+bash <plugin dir>/scripts/init.sh --actions          # adds .github/workflows/agent-pipeline.yml
+```
+
+Merge it into the default branch and add the repository secrets named at the top of the file. It runs when an issue
+gets the `ready` label, every three hours, and on demand. Add to the workflow whatever your checks need (Go, Python,
+`npm ci`, ...). Commands that agents run are code of your project: on the same machine they can read the tokens of the
+job, so give the token this one repository only and keep branch protection on.
+
+### Only one runner at a time
+
+The lock that stops two runs is per machine. Do not run the pipeline for one repository in two places at once.
+
 ## Update and uninstall
 
 | | Claude Code | Copilot CLI |
 |---|---|---|
-| Update | `claude plugin marketplace update agent-factory` then `claude plugin update agent-pipeline@agent-factory` | `copilot plugin marketplace update agent-factory` then `copilot plugin update agent-pipeline@agent-factory` |
-| Uninstall | `claude plugin uninstall agent-pipeline@agent-factory` | `copilot plugin uninstall agent-pipeline@agent-factory` |
+| Update | `claude plugin marketplace update agent-factory` then `claude plugin update af@agent-factory` | `copilot plugin marketplace update agent-factory` then `copilot plugin update af@agent-factory` |
+| Uninstall | `claude plugin uninstall af@agent-factory` | `copilot plugin uninstall af@agent-factory` |
+
+## Upgrading from `agent-pipeline`
+
+The plugin was renamed to `af`. In Claude Code (use `copilot` for Copilot CLI):
+
+```bash
+claude plugin uninstall agent-pipeline@agent-factory
+claude plugin marketplace update agent-factory
+claude plugin install af@agent-factory
+```
+
+In each project that already uses it, delete the old launcher and run `init` again: it writes the new one and keeps
+your other files.
+
+```bash
+rm scripts/agents/run.sh
+```
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `The agent-pipeline plugin was not found` | Install the plugin on this machine, or point `AGENT_PIPELINE_HOME` at `plugins/agent-pipeline` in a checkout of this repository. |
+| `The af plugin was not found` | Install the plugin on this machine, or point `AGENT_PIPELINE_HOME` at `plugins/af` in a checkout of this repository. |
 | Copilot fails to authenticate although `copilot login` worked | `GH_TOKEN` or `GITHUB_TOKEN` takes precedence. Unset it, or set `COPILOT_GITHUB_TOKEN`. |
 | Merged PRs do not close their issues | Make the pipeline's `BASE_BRANCH` the repository's default branch. |
 | An issue went to `needs-human` | Read the runner's comment on the issue, fix the cause, then `scripts/agents/run.sh reset N`. |
@@ -134,12 +196,12 @@ To switch a project between the two CLIs, set `AGENT_CLI=claude` or `AGENT_CLI=c
 
 The tests cover the runner with fake `gh`, `claude` and `copilot`. Real model behaviour is not covered by them: run
 `selftest` and try one small issue first. Details in
-[What is not verified](plugins/agent-pipeline/README.md#what-is-not-verified).
+[What is not verified](plugins/af/README.md#what-is-not-verified).
 
 ## Development
 
 ```bash
-plugins/agent-pipeline/test/run-tests.sh      # no network, no accounts needed
+plugins/af/test/run-tests.sh      # no network, no accounts needed
 ```
 
 ```

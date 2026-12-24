@@ -1,0 +1,77 @@
+# Runs the agent pipeline on GitHub's machines. Written by `init.sh --actions` of the af plugin.
+# Needs these repository secrets (Settings > Secrets and variables > Actions):
+#   AGENT_PIPELINE_TOKEN    fine-grained token of YOUR account for this repository: Contents, Issues, Pull requests
+#                           read and write; Actions read. Not the built-in GITHUB_TOKEN: what that one pushes does not
+#                           start CI, and the pipeline only merges on green CI.
+#   CLAUDE_CODE_OAUTH_TOKEN (AGENT_CLI=claude, from `claude setup-token`; or ANTHROPIC_API_KEY) or
+#   COPILOT_GITHUB_TOKEN    (AGENT_CLI=copilot, a token with the "Copilot Requests" permission)
+# The project's commands that agents run can read the model token. Only issues of trusted authors are processed.
+name: agent-pipeline
+
+on:
+  issues:
+    types: [labeled]
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+
+# One run at a time: the pipeline handles one issue after the other.
+concurrency:
+  group: agent-pipeline
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    if: github.event_name != 'issues' || github.event.label.name == 'ready'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      # Which version of the plugin runs. Pin it to a tag or commit of agent-factory to control updates.
+      AF_REF: main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: "@BASE_BRANCH@"
+          fetch-depth: 0
+          persist-credentials: false
+      # Add here what your checks need (setup-go, setup-python, npm ci, ...).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the agent CLI
+        run: |
+          if grep -qE '^AGENT_CLI=.?copilot' .agents/config; then npm install -g @github/copilot
+          else npm install -g @anthropic-ai/claude-code; fi
+      - name: Get the af plugin
+        run: |
+          git clone -q https://github.com/minhtruong92/agent-factory "$RUNNER_TEMP/agent-factory"
+          git -C "$RUNNER_TEMP/agent-factory" checkout -q "$AF_REF"
+          echo "AGENT_PIPELINE_HOME=$RUNNER_TEMP/agent-factory/plugins/af" >>"$GITHUB_ENV"
+      - name: Set git up
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_PIPELINE_TOKEN }}
+        run: |
+          gh auth setup-git
+          git config --global user.name "agent-pipeline"
+          git config --global user.email "agent-pipeline@example.invalid"
+      - name: Run the pipeline
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_PIPELINE_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+        run: |
+          [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
+          scripts/agents/run.sh
+      - name: Keep the agent logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-logs
+          path: .agent-state/logs
+          include-hidden-files: true
+          if-no-files-found: ignore

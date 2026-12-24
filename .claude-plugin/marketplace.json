@@ -4,8 +4,8 @@
   "description": "Reusable agent workflows for Claude Code and GitHub Copilot CLI.",
   "plugins": [
     {
-      "name": "agent-pipeline",
-      "source": "./plugins/agent-pipeline",
+      "name": "af",
+      "source": "./plugins/af",
       "description": "BA → Dev → QA pipeline on GitHub issues, with a runner that owns every GitHub write."
     }
   ]

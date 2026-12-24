@@ -1,6 +1,6 @@
-# agent-pipeline
+# af: the agent pipeline
 
-A **BA → Dev → QA** pipeline on GitHub issues, as a plugin for Claude Code and GitHub Copilot CLI. You talk to the BA agent and approve
+A **BA → Dev → QA** pipeline on GitHub issues, as a plugin for Claude Code and GitHub Copilot, on your machine or in the cloud. You talk to the BA agent and approve
 requirements; a runner script then lets a dev agent implement each approved issue and a QA agent verify it, with
 evidence (screenshots, a criterion-by-criterion review). You stay in control of two gates: approving requirements, and
 merging anything bigger than 3 story points.
@@ -11,8 +11,9 @@ What the plugin gives you:
 |---|---|
 | `agents/ba.md`, `dev.md`, `qa.md` | The three roles. Nothing in them names a language, framework or branch. |
 | `scripts/run.sh` | The runner: owns labels, pushes, pull requests, QA reviews, screenshots, merging of small green PRs. Agents have no `gh` and cannot push. |
-| `scripts/init.sh`, skill `/agent-pipeline:init` | Sets the pipeline up in any repository (Go, Node, Python or generic presets). |
-| skill `/agent-pipeline:doctor`, `run.sh doctor`, `run.sh selftest` | Checks before running: tools, logins, branch, labels, and what the real agent CLI is allowed to do. |
+| `scripts/init.sh`, skill `/af:init` | Sets the pipeline up in any repository (Go, Node, Python or generic presets). |
+| skill `/af:ba` | The BA agent inside the current conversation, also in a cloud session. |
+| skill `/af:doctor`, `run.sh doctor`, `run.sh selftest` | Checks before running: tools, logins, branch, labels, and what the real agent CLI is allowed to do. |
 | `templates/` | Issue form, PR template, per-stack settings, project notes skeleton, launcher. |
 | `test/run-tests.sh` | Checks of the runner, init and launcher, run once per CLI with a fake `gh`, `claude` and `copilot` (no network). |
 
@@ -44,7 +45,7 @@ Things that differ on Copilot CLI:
 
 ## Set it up in a project
 
-In the project's repository, in Claude Code or Copilot CLI: `/agent-pipeline:init`. It writes the files below, then fills in
+In the project's repository, in Claude Code or Copilot CLI: `/af:init`. It writes the files below, then fills in
 `.agents/project.md` from your README, CI and Makefile, and asks you about anything it cannot tell.
 Without the skill: `bash <plugin dir>/scripts/init.sh [--stack go|node|python|generic] [--base-branch main] [--cli claude|copilot]`.
 
@@ -60,7 +61,7 @@ Commit these through a pull request: they are protected paths, so a human merges
 ## Use
 
 ```bash
-claude --agent agent-pipeline:ba      # describe what you want; the BA drafts issues, you approve them
+claude --agent af:ba      # describe what you want; the BA drafts issues, you approve them
 scripts/agents/run.sh labels          # once per repository
 scripts/agents/run.sh doctor          # before every session of work; must end with "All required checks passed"
 scripts/agents/run.sh                 # the loop: dev, QA, auto-merge of 1-3 point issues, until the queue is empty
@@ -78,14 +79,17 @@ scripts/agents/run.sh status | once | sync | reset N | selftest
   then one small issue with `AUTO_MERGE=0`. Starting the skills with a slash command in interactive Copilot CLI is
   also unchecked.
 - Other agent CLIs (Codex, Gemini) are not supported.
-- Cloud runners are not supported yet: attempt counters live in `.agent-state/` on the machine that runs it.
+- **The cloud.** Checked in a Claude Code cloud session: `selftest` passes with the real `claude`, `gh api` reads work
+  and `gh pr` / `gh issue` are refused there. Not checked: creating a pull request, posting a review and merging from a
+  cloud session; getting `af` there from a claude.ai account; Copilot cloud agent loading the plugin; the GitHub
+  Actions workflow. Try each on one small issue with `AUTO_MERGE=0`.
 
 ## Layout
 
 ```
 .claude-plugin/plugin.json   manifest             agents/    ba, dev, qa
-scripts/run.sh               the runner           skills/    init, doctor
-scripts/init.sh              project setup        templates/ presets, project.md, GitHub templates, launcher
+scripts/run.sh               the runner           skills/    init, doctor, ba
+scripts/init.sh              project setup        templates/ presets, project.md, GitHub templates, launcher, workflow
 scripts/setup-labels.sh      (via run.sh labels)  test/      run-tests.sh, fakebin/, fixtures/
 docs/pipeline.md             full documentation
 ```

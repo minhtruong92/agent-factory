@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "agent-factory": {
+      "source": {
+        "source": "github",
+        "repo": "minhtruong92/agent-factory"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "af@agent-factory": true
+  }
+}
