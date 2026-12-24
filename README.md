@@ -180,7 +180,8 @@ job, so give the token this one repository only and keep branch protection on.
 
 ### Only one runner at a time
 
-The lock that stops two runs is per machine. Do not run the pipeline for one repository in two places at once.
+The lock that stops two runs is per clone; the worktrees of a clone share it. Do not run the pipeline for one
+repository from two clones or two machines at once.
 
 ## Update and uninstall
 

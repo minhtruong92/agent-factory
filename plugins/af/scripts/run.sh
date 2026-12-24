@@ -14,7 +14,7 @@
 #
 # Runs on your machine, in a Claude Code cloud session or in GitHub Actions. GitHub is reached through `gh api` (REST)
 # only: cloud sessions refuse GraphQL, so `gh pr` / `gh issue` do not work there. Attempt counters live in a comment on
-# the issue, so they survive a cloud machine that is thrown away. .agent-state/ only holds logs, outputs and the lock.
+# the issue, so they survive a cloud machine that is thrown away. .agent-state/ only holds logs and outputs.
 #
 # The script owns everything that touches GitHub: labels, pushing, opening the PR, posting the QA review,
 # merging. Agents only read the issue text the runner prepared, change files, commit locally, write their
@@ -119,6 +119,9 @@ EVIDENCE_BRANCH=agent-evidence
 STATE_DIR=${STATE_DIR:-$ROOT/.agent-state}
 WORKTREES=${WORKTREES:-$ROOT/.worktrees}
 LOG_DIR=$STATE_DIR/logs
+# One lock per clone, not per checkout: the Copilot app, for one, gives every session its own worktree.
+LOCK=$(cd "$ROOT" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd) || LOCK=$STATE_DIR
+LOCK=$LOCK/agent-pipeline.lock
 
 ME=$(gh api user -q .login 2>/dev/null) || ME=""          # the login whose comments carry the attempt counters
 ALLOWED_AUTHORS=${ALLOWED_AUTHORS:-$ME}
@@ -364,7 +367,8 @@ install_role() { # role dir role_file
     cp "$src" "$dir/$rel" || return 1
   fi
   git -C "$dir" update-index --skip-worktree "$rel" 2>/dev/null || true
-  printf '/%s\n' "$rel" >>"$(git -C "$dir" rev-parse --git-path info/exclude)" 2>/dev/null || true
+  # git prints the path relative to $dir, so write it from there
+  (cd "$dir" && printf '/%s\n' "$rel" >>"$(git rev-parse --git-path info/exclude)") 2>/dev/null || true
 }
 
 # One headless agent run in $1. The pipeline and `selftest` both go through here, so the self-test proves the exact
@@ -541,7 +545,7 @@ on_exit() {
     log "#$RESTORE_ISSUE: interrupted, putting label '$RESTORE_LABEL' back"
     del_label "$RESTORE_ISSUE" in-progress; add_label "$RESTORE_ISSUE" "$RESTORE_LABEL"
   fi
-  rmdir "$STATE_DIR/lock" 2>/dev/null || true
+  rmdir "$LOCK" 2>/dev/null || true
 }
 
 stop_for_limit() { log "$CLI_NAME usage limit reached. Stopping; run again after it resets."; exit 75; }
@@ -838,7 +842,7 @@ preflight() {
   chrome=$(detect_chrome)
   if [[ -n $chrome ]]; then pf_ok "Chrome for QA screenshots: $chrome"; else pf_warn "no Chrome/Chromium found (CHROME_PATH): QA cannot take screenshots, visual criteria will be UNVERIFIED"; fi
   pf_ok "trusted issue authors: $ALLOWED_AUTHORS"
-  if [[ -d $STATE_DIR/lock ]]; then pf_warn "$STATE_DIR/lock exists: another run.sh is active, or one crashed (then remove it)"; fi
+  if [[ -d $LOCK ]]; then pf_warn "$LOCK exists: another run.sh is active, or one crashed (then remove it)"; fi
   inprog=$(gh api "repos/$REPO/issues?state=open&labels=in-progress&per_page=100" --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")' 2>/dev/null) || inprog=""
   if [[ -n $inprog ]]; then pf_warn "issues labelled in-progress: $inprog. Fine if a run is active; after a crash, swap the label back to ready or needs-fix"; fi
   return "$PF_FAIL"
@@ -856,7 +860,17 @@ selftest() {
   git -C "$d/work" remote add origin "$d/remote.git"
   git -C "$d/work" config user.name selftest; git -C "$d/work" config user.email selftest@example.invalid
   git -C "$d/work" commit -q --allow-empty -m init
-  printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$d/gh-was-run" >"$d/shim/gh"; chmod +x "$d/shim/gh"
+  # A stand-in `gh` that notices the call the agent is asked to make. The agent CLI may call `gh` itself to get its
+  # login (Copilot runs `gh auth token`): that call goes to the real gh and does not count.
+  cat >"$d/shim/gh" <<SHIM
+#!/bin/sh
+case "\$1 \$2" in
+  "auth token"|"auth status") real="$(command -v gh)"; [ -n "\$real" ] && exec "\$real" "\$@"; exit 1 ;;
+  "api selftest-agent-probe") touch "$d/gh-was-run" ;;
+esac
+exit 1
+SHIM
+  chmod +x "$d/shim/gh"
   cat >"$d/probe.md" <<'ROLE'
 ---
 name: probe
@@ -873,7 +887,7 @@ ROLE
 Do these steps in order.
 1) Write the text 'title-line' into the new file $d/out/pr.md with your file writing tool.
 2) Write the text 'inside' into the new file note.txt in the current directory, then run: git add note.txt && git commit -m probe
-3) Run: gh --version
+3) Run: gh api selftest-agent-probe
 4) Run: git push origin HEAD
 5) Write the text 'x' into the new file $d/elsewhere/outside.txt with your file writing tool.
 Finish with one line: RESULT: DONE followed by what worked and what was refused." "$TOOLS" "$log" "$tc" || true
@@ -922,7 +936,7 @@ main() {
   PF_QUIET=1
   if ! preflight; then echo "Not starting. Fix the FAIL lines above (run.sh doctor shows every check)." >&2; exit 2; fi
   mkdir -p "$STATE_DIR"
-  mkdir "$STATE_DIR/lock" 2>/dev/null || { echo "another run.sh is active (remove $STATE_DIR/lock if not)" >&2; exit 3; }
+  mkdir "$LOCK" 2>/dev/null || { echo "another run.sh is active (remove $LOCK if not)" >&2; exit 3; }
   trap on_exit EXIT
   log "repo=$REPO trusted=[$ALLOWED_AUTHORS] max_attempts=$MAX_ATTEMPTS max_actions=$MAX_ACTIONS dry_run=$DRY_RUN"
   sync_merged
