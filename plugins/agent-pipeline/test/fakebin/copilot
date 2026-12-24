@@ -6,6 +6,7 @@ case "${1:-} ${2:-}" in
   "--version "*) echo "GitHub Copilot CLI 0.0.0-fake."; exit 0 ;;
   "plugin list")
     if [[ -n ${FAKE_COPILOT_PLUGIN:-} ]]; then jq -nc --arg p "$FAKE_COPILOT_PLUGIN" '[{name: "agent-pipeline", enabled: true, rootPath: $p}]'
+    elif [[ -n ${FAKE_COPILOT_REMOTE:-} ]]; then echo '[{"name": "agent-pipeline", "enabled": true, "source": "installed", "marketplace": "agent-factory"}]'
     else echo '[]'; fi
     exit 0 ;;
 esac

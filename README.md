@@ -64,10 +64,10 @@ With Claude Code, open `claude` and run:
 With Copilot CLI, run the script of the installed plugin:
 
 ```bash
-bash "$(copilot plugin list --json | jq -r '.[] | select(.name == "agent-pipeline") | .rootPath')/scripts/init.sh" --cli copilot
+bash ~/.copilot/installed-plugins/agent-factory/agent-pipeline/scripts/init.sh --cli copilot
 ```
 
-The script detects the stack (Go, Node, Python or generic). Options: `--stack`, `--base-branch`, `--cli`.
+If you set `COPILOT_HOME`, use that folder instead of `~/.copilot`. The script detects the stack (Go, Node, Python or generic). Options: `--stack`, `--base-branch`, `--cli`.
 
 **2. Complete `.agents/project.md`** (what the project is, how to run the checks, risky areas, how to take
 screenshots) and check `.agents/config`. The `/agent-pipeline:init` skill fills these in for you; after the script,

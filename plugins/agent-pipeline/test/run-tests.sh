@@ -944,6 +944,23 @@ t_launcher_finds_the_copilot_plugin() {
   has "not installed: says how to install on Copilot" "$OUTPUT" "copilot plugin install agent-pipeline"
 }
 
+t_launcher_finds_a_copilot_plugin_installed_from_github() {
+  bare_project launcher-copilot-remote; run_init --cli copilot
+  local home=$E/home dir
+  launch() { OUTPUT=$(cd "$REPO_DIR" && env -u AGENT_CLI -u COPILOT_HOME -u AGENT_PIPELINE_HOME PATH="$HERE/fakebin:$PATH" HOME="$home" FAKE_DIR="$FAKE" \
+      FAKE_ORIGIN="$ORIGIN" REPO=acme/app ALLOWED_AUTHORS=alice "$@" "$REPO_DIR/scripts/agents/run.sh" doctor 2>&1); RC=$?; }
+  dir=$home/.copilot/installed-plugins/agent-factory/agent-pipeline
+  mkdir -p "$dir"; cp -R "$SRC/." "$dir/"
+  launch FAKE_COPILOT_REMOTE=1
+  eq "found in the default home" "$RC" 0
+  has "runs on Copilot" "$OUTPUT" "copilot found"
+  mkdir -p "$E/other-home"; mv "$home/.copilot/installed-plugins" "$E/other-home/"
+  launch FAKE_COPILOT_REMOTE=1 COPILOT_HOME="$E/other-home"
+  eq "found under COPILOT_HOME" "$RC" 0
+  launch FAKE_COPILOT_REMOTE=1
+  eq "nothing there: not found" "$RC" 2
+}
+
 t_init_writes_the_agent_cli() {
   bare_project init-cli-default; run_init
   check "claude by default" file_has .agents/config 'AGENT_CLI=claude'

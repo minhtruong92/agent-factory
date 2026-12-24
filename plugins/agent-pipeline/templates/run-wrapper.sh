@@ -21,11 +21,16 @@ claude_plugin() {
 }
 
 copilot_plugin() {
-  local p
+  local found p d
   command -v copilot >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 1
-  p=$(copilot plugin list --json 2>/dev/null </dev/null \
-        | jq -r '[.[] | select(.name == "agent-pipeline") | .rootPath // empty] | first // empty' 2>/dev/null || true)
-  if [[ -n $p && -f $p/scripts/run.sh ]]; then echo "$p"; return 0; fi
+  found=$(copilot plugin list --json 2>/dev/null </dev/null \
+        | jq -r '[.[] | select(.name == "agent-pipeline")] | first // empty | "\(.marketplace // "")\t\(.rootPath // "")"' 2>/dev/null || true)
+  [[ -n $found ]] || return 1
+  # A plugin added from a local folder is listed with its path. One installed from GitHub is not: it is kept under
+  # <Copilot home>/installed-plugins/<marketplace>/<name>.
+  p=${found#*$'\t'}; d=${found%%$'\t'*}
+  [[ -n $p ]] || p=${COPILOT_HOME:-$HOME/.copilot}/installed-plugins/${d:-_direct}/agent-pipeline
+  if [[ -f $p/scripts/run.sh ]]; then echo "$p"; return 0; fi
   return 1
 }
 
