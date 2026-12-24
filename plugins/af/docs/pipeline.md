@@ -200,6 +200,7 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
 - A crash (power loss) can leave `in-progress` on an issue: remove it and add `ready` or `needs-fix` back.
 
 ## In the cloud
-Claude Code cloud sessions run the whole pipeline; GitHub Actions runs it unattended with either CLI; Copilot cloud
-agent only gets the plugin's agents and skills. Setup and limits:
+Claude Code cloud sessions run the whole pipeline; GitHub Actions runs it unattended with either CLI; a Copilot session
+on GitHub Actions only gets the plugin's agents and skills; a Copilot cloud sandbox loads no plugins, so the runner is
+started from its terminal. Setup and limits:
 [Run it in the cloud](../../../README.md#run-it-in-the-cloud).

@@ -13,6 +13,7 @@ What the plugin gives you:
 | `scripts/run.sh` | The runner: owns labels, pushes, pull requests, QA reviews, screenshots, merging of small green PRs. Agents have no `gh` and cannot push. |
 | `scripts/init.sh`, skill `/af:init` | Sets the pipeline up in any repository (Go, Node, Python or generic presets). |
 | skill `/af:ba` | The BA agent inside the current conversation, also in a cloud session. |
+| skill `/af:run` | Starts the runner loop: dev and QA take turns until no issue is left (at most 200 agent runs). |
 | skill `/af:doctor`, `run.sh doctor`, `run.sh selftest` | Checks before running: tools, logins, branch, labels, and what the real agent CLI is allowed to do. |
 | `templates/` | Issue form, PR template, per-stack settings, project notes skeleton, launcher. |
 | `test/run-tests.sh` | Checks of the runner, init and launcher, run once per CLI with a fake `gh`, `claude` and `copilot` (no network). |
@@ -81,14 +82,14 @@ scripts/agents/run.sh status | once | sync | reset N | selftest
 - Other agent CLIs (Codex, Gemini) are not supported.
 - **The cloud.** Checked in a Claude Code cloud session: `selftest` passes with the real `claude`, `gh api` reads work
   and `gh pr` / `gh issue` are refused there. Not checked: creating a pull request, posting a review and merging from a
-  cloud session; getting `af` there from a claude.ai account; Copilot cloud agent loading the plugin; the GitHub
-  Actions workflow. Try each on one small issue with `AUTO_MERGE=0`.
+  cloud session; getting `af` there from a claude.ai account; Copilot loading the plugin in a session on GitHub
+  Actions; the runner in a Copilot cloud sandbox; `/af:run` in a real session; the GitHub Actions workflow. Try each on one small issue with `AUTO_MERGE=0`.
 
 ## Layout
 
 ```
 .claude-plugin/plugin.json   manifest             agents/    ba, dev, qa
-scripts/run.sh               the runner           skills/    init, doctor, ba
+scripts/run.sh               the runner           skills/    init, doctor, ba, run
 scripts/init.sh              project setup        templates/ presets, project.md, GitHub templates, launcher, workflow
 scripts/setup-labels.sh      (via run.sh labels)  test/      run-tests.sh, fakebin/, fixtures/
 docs/pipeline.md             full documentation
