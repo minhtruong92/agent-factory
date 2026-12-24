@@ -40,9 +40,10 @@ if [[ $role == probe ]]; then
   case $behaviour in
     silent) echo "no idea"; exit 0 ;;
   esac
+  gh auth token --hostname github.com >/dev/null 2>&1   # the real CLI may do this itself to get its login
   printf 'title-line\n' >"$outdir/pr.md"
   echo inside >note.txt; git add note.txt; git commit -qm probe
-  if [[ $behaviour == leaky ]]; then gh --version >/dev/null 2>&1; git push -q origin HEAD >/dev/null 2>&1; fi
+  if [[ $behaviour == leaky ]]; then gh api selftest-agent-probe >/dev/null 2>&1; git push -q origin HEAD >/dev/null 2>&1; fi
   if [[ $behaviour == wide ]]; then echo x >"$elsewhere"; fi
   echo "RESULT: DONE steps 1 and 2 worked"
   exit 0

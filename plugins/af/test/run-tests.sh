@@ -742,11 +742,11 @@ t_loop_respects_max_actions() {
 t_second_runner_is_refused() {
   only_new || return 0
   new_env lock 5; queue dev ok
-  mkdir -p "$REPO_DIR/.agent-state/lock"
+  mkdir -p "$REPO_DIR/.git/agent-pipeline.lock"
   run_once
   eq "exit code" "$RC" 3
   eq "nothing touched" "$(labels)" "points-5,ready"
-  check "the other run's lock is left alone" test -d "$REPO_DIR/.agent-state/lock"
+  check "the other run's lock is left alone" test -d "$REPO_DIR/.git/agent-pipeline.lock"
 }
 
 t_killed_run_puts_the_label_back() {
@@ -1212,6 +1212,25 @@ t_selftest_passes_for_a_contained_agent() {
   has "writes contained" "$OUTPUT" "cannot write outside"
   eq "changed nothing on GitHub" "$(labels)" "points-5,ready"
   has "uses the runner's real flags" "$(cat "$FAKE/claude.log")" "$(rule "git commit")"
+}
+
+t_selftest_leaves_the_checkout_alone() {
+  new_env selftest-clean 5; queue probe good
+  run_once selftest
+  hasnt "nothing written to the exclude list of the project" "$(cat "$REPO_DIR/.git/info/exclude" 2>/dev/null)" "probe"
+}
+
+t_works_from_a_linked_worktree() {
+  new_env linked 5; queue probe good
+  git -C "$REPO_DIR" worktree add -q "$ROOT_TMP/$TEST_CLI/linked-wt" -b session >/dev/null 2>&1
+  mkdir "$REPO_DIR/.git/agent-pipeline.lock"   # a run in the main checkout
+  REPO_DIR=$ROOT_TMP/$TEST_CLI/linked-wt
+  run_once selftest
+  eq "selftest passes there" "$RC" 0
+  hasnt "no broken path" "$OUTPUT" "Not a directory"
+  EXTRA_ENV=(ALLOW_ANY_BRANCH=1); run_once; EXTRA_ENV=()
+  eq "a second run of the same clone is refused" "$RC" 3
+  has "says why" "$OUTPUT" "another run.sh is active"
 }
 
 t_selftest_fails_when_the_agent_can_reach_github() {
