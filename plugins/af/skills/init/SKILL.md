@@ -9,7 +9,8 @@ You are setting up the agent pipeline in the repository you are working in. Work
 user informed in plain words.
 
 ## 1. Run the setup script
-Run it from the repository (add `--stack` / `--base-branch` only if the user gave them: $ARGUMENTS):
+Run it from the repository (add `--stack` / `--base-branch` only if the user gave them: $ARGUMENTS; add `--actions` only if the user wants the
+pipeline to run unattended in GitHub Actions):
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/init.sh"
@@ -19,8 +20,8 @@ If you are running in GitHub Copilot CLI, add `--cli copilot`, so that the dev a
 `CLAUDE_PLUGIN_ROOT` is not filled in: use the folder two levels above this skill's base directory instead (it is
 the one that contains `scripts/init.sh`).
 
-It auto-detects the stack, writes `.agents/config`, `.agents/project.md`, the issue form, the PR template and the
-launcher `scripts/agents/run.sh`, and never overwrites an existing file. If it reports that it is not inside a git
+It auto-detects the stack, writes `.agents/config`, `.agents/project.md`, the issue form, the PR template the
+launcher `scripts/agents/run.sh` and `.github/copilot/settings.json` (turns the plugin on for Copilot in the cloud), and never overwrites an existing file. If it reports that it is not inside a git
 repository, stop and tell the user.
 
 ## 2. Complete `.agents/project.md` from the repository itself
@@ -50,5 +51,5 @@ you made that they should look at (commands allowed, protected paths, areas). Th
 2. On the machine that will run the pipeline, on the base branch and up to date:
    `scripts/agents/run.sh labels`, then `scripts/agents/run.sh doctor` until no `FAIL` is left, then
    `DRY_RUN=1 scripts/agents/run.sh once`, then the first live run with `AUTO_MERGE=0 scripts/agents/run.sh once`.
-3. Requirements are written with the BA agent: `claude --agent agent-pipeline:ba`, or with Copilot
-   `copilot --agent=agent-pipeline:ba`.
+3. Requirements are written with the BA agent: `claude --agent af:ba`, or with Copilot
+   `copilot --agent=af:ba`. Inside a session, also in the cloud: `/af:ba`.

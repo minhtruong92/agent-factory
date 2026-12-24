@@ -2,10 +2,12 @@
 # Create (or update) the labels used by the agent pipeline. Safe to re-run.
 set -euo pipefail
 
-REPO=${REPO:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}
+REPO=${REPO:-$(gh api 'repos/{owner}/{repo}' --jq .full_name)}
 
 label() { # name color description
-  gh label create "$1" --repo "$REPO" --color "$2" --description "$3" --force >/dev/null
+  # create, or update when it exists already
+  gh api -X POST "repos/$REPO/labels" -f name="$1" -f color="$2" -f description="$3" >/dev/null 2>&1 \
+    || gh api -X PATCH "repos/$REPO/labels/$1" -f color="$2" -f description="$3" >/dev/null
   echo "ok  $1"
 }
 

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Tests for the agent-pipeline plugin: its runner (scripts/run.sh), init script, launcher and manifests. A fake `gh`
+# Tests for the af plugin: its runner (scripts/run.sh), init script, launcher and manifests. A fake `gh`
 # (JSON file) and fake `claude` / `copilot` CLIs stand in for GitHub and the agents, on throw-away git repositories with a local bare
 # "origin". No network, no GitHub, no Claude or Copilot account needed.
 # Every scenario runs twice: once with AGENT_CLI=claude and once with AGENT_CLI=copilot. The runner is run from the plugin directory, like an
 # installed plugin, against a project that only contains what `init.sh` would create.
 #
-#   plugins/agent-pipeline/test/run-tests.sh              test the plugin this script lives in
-#   plugins/agent-pipeline/test/run-tests.sh --src DIR    test the plugin found in DIR (e.g. a mutated copy)
-#   plugins/agent-pipeline/test/run-tests.sh --cli NAME   only claude or only copilot
+#   plugins/af/test/run-tests.sh              test the plugin this script lives in
+#   plugins/af/test/run-tests.sh --src DIR    test the plugin found in DIR (e.g. a mutated copy)
+#   plugins/af/test/run-tests.sh --cli NAME   only claude or only copilot
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -70,7 +70,8 @@ run_once() { # [mode: once|loop|sync|...]  -> RC, OUTPUT
 labels()   { jq -r --argjson n "${1:-1}" '.issues[] | select(.number == $n) | .labels | sort | join(",")' "$FAKE/state.json"; }
 istate()   { jq -r '.issues[] | select(.number == 1) | .state' "$FAKE/state.json"; }
 comments() { jq -r --argjson n "${1:-1}" '.comments[] | select(.issue == $n) | .body' "$FAKE/state.json"; }
-count()    { cat "$REPO_DIR/.agent-state/${2:-1}.$1.count" 2>/dev/null || echo 0; }
+count()    { # role [issue] -> attempts written in the issue's state comment
+  local v; v=$(comments "${2:-1}" | sed -n "s/^<!-- agent-pipeline state .*$1=\([0-9]*\).*/\1/p" | tail -1); echo "${v:-0}"; }
 add_issue() { # number label... (author alice)
   local n=$1; shift
   jq --argjson n "$n" '.issues += [{number: $n, title: "Another issue", body: "Do it.", user: "alice", state: "open", labels: $ARGS.positional}]' \
@@ -498,7 +499,7 @@ t_pr_creation_failure_then_retry() {
   new_env pr-create-fails 5; queue dev ok ok; EXTRA_ENV=(FAKE_PR_CREATE_FAIL=1)
   run_once
   eq "label put back" "$(labels)" "points-5,ready"
-  has "reason" "$(comments)" "gh pr create"
+  has "reason" "$(comments)" "the pull request could not be created"
   check "the branch was pushed" has_branch agent/issue-1
   eq "no PR yet" "$(prs)" 0
   EXTRA_ENV=(); run_once
@@ -912,18 +913,21 @@ t_fresh_project_runs_end_to_end() {
 
 t_launcher_finds_the_installed_plugin() {
   bare_project launcher; run_init
-  local home=$E/home; mkdir -p "$home/.claude/plugins/cache/some-marketplace/agent-pipeline"
-  ln -s "$SRC" "$home/.claude/plugins/cache/some-marketplace/agent-pipeline/abc123"
+  local home=$E/home; mkdir -p "$home/.claude/plugins/cache/some-marketplace/af"
+  ln -s "$SRC" "$home/.claude/plugins/cache/some-marketplace/af/abc123"
   launch() { OUTPUT=$(cd "$REPO_DIR" && env PATH="$HERE/fakebin:$PATH" HOME="$home" FAKE_DIR="$FAKE" FAKE_ORIGIN="$ORIGIN" REPO=acme/app ALLOWED_AUTHORS=alice \
       "$REPO_DIR/scripts/agents/run.sh" "$@" 2>&1); RC=$?; }
   launch doctor; eq "found in the plugin cache" "$RC" 0
   rm -rf "$home/.claude/plugins/cache"
   mkdir -p "$home/.claude/plugins"
-  printf '{"version":2,"plugins":{"agent-pipeline@some-marketplace":[{"scope":"user","installPath":"%s"}]}}\n' "$SRC" >"$home/.claude/plugins/installed_plugins.json"
+  printf '{"version":2,"plugins":{"af@some-marketplace":[{"scope":"user","installPath":"%s"}]}}\n' "$SRC" >"$home/.claude/plugins/installed_plugins.json"
   launch doctor; eq "found through installed_plugins.json" "$RC" 0
   rm -rf "$home/.claude"
+  mkdir -p "$home/.claude/plugins/synced/org_account"; ln -s "$SRC" "$home/.claude/plugins/synced/org_account/af"
+  launch doctor; eq "found among the claude.ai account plugins (cloud session)" "$RC" 0
+  rm -rf "$home/.claude"
   launch doctor; eq "not installed: exit code" "$RC" 2
-  has "not installed: says how to install" "$OUTPUT" "claude plugin install agent-pipeline"
+  has "not installed: says how to install" "$OUTPUT" "claude plugin install af@agent-factory"
 }
 
 t_launcher_finds_the_copilot_plugin() {
@@ -934,14 +938,14 @@ t_launcher_finds_the_copilot_plugin() {
   launch FAKE_COPILOT_PLUGIN="$SRC"; eq "found through copilot plugin list" "$RC" 0
   has "runs on Copilot" "$OUTPUT" "copilot found"
   # an older copy in Claude Code must not win when the project runs on Copilot
-  mkdir -p "$home/.claude/plugins/cache/m/agent-pipeline/old/scripts"
-  echo 'echo OLD-CLAUDE-COPY; exit 0' >"$home/.claude/plugins/cache/m/agent-pipeline/old/scripts/run.sh"
+  mkdir -p "$home/.claude/plugins/cache/m/af/old/scripts"
+  echo 'echo OLD-CLAUDE-COPY; exit 0' >"$home/.claude/plugins/cache/m/af/old/scripts/run.sh"
   launch FAKE_COPILOT_PLUGIN="$SRC"; hasnt "Copilot's copy is preferred" "$OUTPUT" "OLD-CLAUDE-COPY"
   launch FAKE_COPILOT_PLUGIN="$SRC" AGENT_CLI=claude; has "AGENT_CLI=claude prefers Claude's copy" "$OUTPUT" "OLD-CLAUDE-COPY"
   launch FAKE_COPILOT_PLUGIN=; has "falls back to the other CLI" "$OUTPUT" "OLD-CLAUDE-COPY"
   rm -rf "$home/.claude"
   launch FAKE_COPILOT_PLUGIN=; eq "not installed: exit code" "$RC" 2
-  has "not installed: says how to install on Copilot" "$OUTPUT" "copilot plugin install agent-pipeline"
+  has "not installed: says how to install on Copilot" "$OUTPUT" "copilot plugin install af@agent-factory"
 }
 
 t_launcher_finds_a_copilot_plugin_installed_from_github() {
@@ -949,7 +953,7 @@ t_launcher_finds_a_copilot_plugin_installed_from_github() {
   local home=$E/home dir
   launch() { OUTPUT=$(cd "$REPO_DIR" && env -u AGENT_CLI -u COPILOT_HOME -u AGENT_PIPELINE_HOME PATH="$HERE/fakebin:$PATH" HOME="$home" FAKE_DIR="$FAKE" \
       FAKE_ORIGIN="$ORIGIN" REPO=acme/app ALLOWED_AUTHORS=alice "$@" "$REPO_DIR/scripts/agents/run.sh" doctor 2>&1); RC=$?; }
-  dir=$home/.copilot/installed-plugins/agent-factory/agent-pipeline
+  dir=$home/.copilot/installed-plugins/agent-factory/af
   mkdir -p "$dir"; cp -R "$SRC/." "$dir/"
   launch FAKE_COPILOT_REMOTE=1
   eq "found in the default home" "$RC" 0
@@ -964,12 +968,12 @@ t_launcher_finds_a_copilot_plugin_installed_from_github() {
 t_init_writes_the_agent_cli() {
   bare_project init-cli-default; run_init
   check "claude by default" file_has .agents/config 'AGENT_CLI=claude'
-  has "Claude BA command" "$OUTPUT" "claude --agent agent-pipeline:ba"
+  has "Claude BA command" "$OUTPUT" "claude --agent af:ba"
   bare_project init-cli-copilot; run_init --cli copilot
   eq "exit code" "$RC" 0
   check "copilot written" file_has .agents/config 'AGENT_CLI=copilot'
   has "says the CLI" "$OUTPUT" "agent CLI: copilot"
-  has "Copilot BA command" "$OUTPUT" "copilot --agent=agent-pipeline:ba"
+  has "Copilot BA command" "$OUTPUT" "copilot --agent=af:ba"
   run_init --cli cursor; eq "unknown CLI" "$RC" 2
   local stack
   for stack in go node python generic; do
@@ -1010,8 +1014,8 @@ t_copilot_is_called_with_a_narrow_allowlist() {
   has "may write its output directory" "$dev" "--add-dir $REPO_DIR/.agent-state/out/issue-1-dev-"
   hasnt "nothing widens the permissions" "$dev" "--allow-all"
   eq "allow-all from the environment is removed" "$(cat "$FAKE/copilot.env")" $'COPILOT_ALLOW_ALL=unset\nCOPILOT_ASSISTED_APPROVAL=unset'
-  has "namespaced agent" "$dev" "--agent agent-pipeline-dev"
-  eq "role renamed to match" "$(sed -n 's/^name: *//p' "$FAKE/copilot-role.dev" | head -1)" "agent-pipeline-dev"
+  has "namespaced agent" "$dev" "--agent af-dev"
+  eq "role renamed to match" "$(sed -n 's/^name: *//p' "$FAKE/copilot-role.dev" | head -1)" "af-dev"
   eq "role otherwise unchanged" "$(grep -v '^name:' "$FAKE/copilot-role.dev")" "$(grep -v '^name:' "$SRC/agents/dev.md")"
   eq "role file is not committed" "$(branch_files)" "feature.txt"
   EXTRA_ENV=(); run_once
@@ -1064,8 +1068,83 @@ t_labels_subcommand() {
   new_env labels-cmd 5
   run_once labels
   eq "exit code" "$RC" 0
-  has "creates the state labels" "$(cat "$FAKE/gh.log")" "label create qa-passed"
-  has "creates the estimate labels" "$(cat "$FAKE/gh.log")" "label create points-3"
+  has "creates the state labels" "$(cat "$FAKE/gh.log")" "labels -f name=qa-passed"
+  has "creates the estimate labels" "$(cat "$FAKE/gh.log")" "labels -f name=points-3"
+}
+
+# ---- the cloud: machines that are thrown away, no GraphQL, a token in the environment -------------------------------
+t_attempts_survive_a_new_machine() {
+  new_env new-machine 5; queue dev silent silent; EXTRA_ENV=(MAX_ATTEMPTS=2)
+  run_once; rm -rf "$REPO_DIR/.agent-state"
+  run_once; rm -rf "$REPO_DIR/.agent-state"
+  eq "both attempts counted" "$(count dev)" 2
+  eq "one state comment, edited in place" "$(comments | grep -c '^<!-- agent-pipeline state')" 1
+  run_once
+  eq "out of attempts" "$(labels)" "needs-human,points-5"
+  eq "the agent did not run a third time" "$(agent_runs)" 2
+  run_once reset 1; eq "reset: exit code" "$RC" 0
+  eq "reset clears the counter on GitHub" "$(count dev)" 0
+}
+
+t_only_trusted_logins_set_the_counter() {
+  new_env forged-counter 5; queue dev ok
+  set_state '.comments += [{id: 1, issue: 1, user: "mallory", body: "<!-- agent-pipeline state dev=99 qa=99 -->", created_at: "2026-01-01"}]'
+  run_once
+  eq "a stranger's counter is ignored" "$(labels)" "in-review,points-5"
+}
+
+t_unreadable_counter_stops_the_run() {
+  new_env counter-unreadable 5; queue dev ok; EXTRA_ENV=(FAKE_COMMENTS_FAIL=1)
+  run_once
+  eq "read fails: exit code" "$RC" 1
+  eq "read fails: no agent ran" "$(agent_runs)" 0
+  eq "read fails: label untouched" "$(labels)" "points-5,ready"
+  EXTRA_ENV=(FAKE_STATE_FAIL=1); run_once
+  eq "write fails: exit code" "$RC" 1
+  eq "write fails: no agent ran" "$(agent_runs)" 0
+  eq "write fails: label put back" "$(labels)" "points-5,ready"
+}
+
+t_only_rest_calls_reach_github() {
+  new_env rest-only 2; queue dev ok; queue qa pass
+  run_once; run_once
+  eq "merged" "$(merged)" 1
+  eq "no gh porcelain" "$(grep -cE '^(pr|issue|label) ' "$FAKE/gh.log")" 0
+  has "merges the exact commit" "$(cat "$FAKE/gh.log")" "-f merge_method=squash -f sha="
+  hasnt "a refused GraphQL call makes no noise" "$OUTPUT" "Cannot index"
+}
+
+t_claude_agent_gets_no_github_token() {
+  [[ $TEST_CLI == claude ]] || return 0
+  new_env no-token 5; queue dev ok
+  EXTRA_ENV=(GH_TOKEN=secret GITHUB_TOKEN=secret); run_once
+  eq "tokens removed" "$(cat "$FAKE/claude.env")" $'GH_TOKEN=unset\nGITHUB_TOKEN=unset'
+}
+
+t_init_turns_the_plugin_on_for_copilot_cloud() {
+  local f=.github/copilot/settings.json
+  bare_project init-cloud; run_init
+  eq "enabled" "$(jq -r '.enabledPlugins["af@agent-factory"]' "$REPO_DIR/$f")" true
+  eq "marketplace" "$(jq -r '.extraKnownMarketplaces["agent-factory"].source.repo' "$REPO_DIR/$f")" "minhtruong92/agent-factory"
+  check "no workflow unless asked" test ! -e "$REPO_DIR/.github/workflows/agent-pipeline.yml"
+  echo '{"enabledPlugins": {"other@m": true, "af@agent-factory": false}, "model": "x"}' >"$REPO_DIR/$f"
+  run_init
+  eq "other settings kept" "$(jq -r '"\(.model) \(.enabledPlugins["other@m"])"' "$REPO_DIR/$f")" "x true"
+  eq "the project's own choice wins" "$(jq -r '.enabledPlugins["af@agent-factory"]' "$REPO_DIR/$f")" false
+  eq "marketplace added" "$(jq -r '.extraKnownMarketplaces | has("agent-factory")' "$REPO_DIR/$f")" true
+  echo '{ // comment' >"$REPO_DIR/$f"; run_init
+  eq "unreadable file: exit code" "$RC" 0
+  has "unreadable file: says so" "$OUTPUT" "could not be updated"
+  eq "unreadable file: untouched" "$(cat "$REPO_DIR/$f")" "{ // comment"
+}
+
+t_init_writes_the_actions_workflow() {
+  bare_project init-actions; run_init --actions --base-branch develop
+  eq "exit code" "$RC" 0
+  local f=.github/workflows/agent-pipeline.yml
+  check "base branch filled in" file_has "$f" 'ref: "develop"'
+  hasnt "no placeholder left" "$(cat "$REPO_DIR/$f")" "@BASE_BRANCH@"
+  check "one run at a time" file_has "$f" "concurrency:"
 }
 
 t_manifests_are_valid() {

@@ -11,11 +11,13 @@ while (($#)); do
     --agent) role=$2; shift 2 ;;
     --allowedTools) tools=$2; shift 2 ;;
     --permission-mode|--disallowedTools|--add-dir) shift 2 ;;
+    --strict-mcp-config) shift ;;
     *) shift ;;
   esac
 done
 printf '%s\t%s\n' "$role" "$tools" >>"$FAKE_DIR/claude.log"
 printf '%s\n' "$prompt" >"$FAKE_DIR/last-prompt.$role"
+printf 'GH_TOKEN=%s\nGITHUB_TOKEN=%s\n' "${GH_TOKEN:-unset}" "${GITHUB_TOKEN:-unset}" >"$FAKE_DIR/claude.env"
 
 q=$FAKE_DIR/queue/$role
 behaviour=$(head -1 "$q" 2>/dev/null || true)

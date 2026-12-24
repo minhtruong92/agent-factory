@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Agent pipeline runner: moves GitHub issues through requirement -> dev -> QA using a headless agent CLI:
 # Claude Code (`claude -p`, the default) or GitHub Copilot CLI (`copilot -p`), chosen with AGENT_CLI.
-# Part of the agent-pipeline plugin (plugins/agent-pipeline, see its README.md). Run it from inside the project repository.
+# Part of the af (agent pipeline) plugin (plugins/af, see its README.md). Run it from inside the project repository.
 #
 #   run.sh            work through the queue until it is empty or a limit is hit
 #   run.sh once       handle a single item
@@ -11,6 +11,10 @@
 #   run.sh status     show what is waiting in each state
 #   run.sh sync       close issues whose PR was merged, align the GitHub status column with the labels
 #   run.sh reset N    forget the attempt counters of issue N
+#
+# Runs on your machine, in a Claude Code cloud session or in GitHub Actions. GitHub is reached through `gh api` (REST)
+# only: cloud sessions refuse GraphQL, so `gh pr` / `gh issue` do not work there. Attempt counters live in a comment on
+# the issue, so they survive a cloud machine that is thrown away. .agent-state/ only holds logs, outputs and the lock.
 #
 # The script owns everything that touches GitHub: labels, pushing, opening the PR, posting the QA review,
 # merging. Agents only read the issue text the runner prepared, change files, commit locally, write their
@@ -116,7 +120,8 @@ STATE_DIR=${STATE_DIR:-$ROOT/.agent-state}
 WORKTREES=${WORKTREES:-$ROOT/.worktrees}
 LOG_DIR=$STATE_DIR/logs
 
-ALLOWED_AUTHORS=${ALLOWED_AUTHORS:-$(gh api user -q .login 2>/dev/null || true)}
+ME=$(gh api user -q .login 2>/dev/null) || ME=""          # the login whose comments carry the attempt counters
+ALLOWED_AUTHORS=${ALLOWED_AUTHORS:-$ME}
 ALLOWED_AUTHORS=${ALLOWED_AUTHORS//,/ }
 if [[ -z $ALLOWED_AUTHORS ]]; then
   echo "Cannot tell which issue authors to trust: set ALLOWED_AUTHORS (e.g. your GitHub login)." >&2
@@ -128,7 +133,7 @@ if command -v timeout >/dev/null; then TIMEOUT_CMD="timeout $ROLE_TIMEOUT"
 elif command -v gtimeout >/dev/null; then TIMEOUT_CMD="gtimeout $ROLE_TIMEOUT"
 else echo "warning: no timeout/gtimeout found, agent runs have no time limit (macOS: brew install coreutils)" >&2; fi
 
-if (( ! CONFIG_LOADED )); then echo "warning: no $AGENTS_DIR/config: agents may not run any project command (see docs/agent-pipeline.md)" >&2; fi
+if (( ! CONFIG_LOADED )); then echo "warning: no $AGENTS_DIR/config: agents may not run any project command (see the plugin's docs/pipeline.md)" >&2; fi
 
 # What headless agents may do. Anything else is denied (there is nobody to answer a prompt). Agents never get `gh`
 # or `git push`: the runner pushes, opens the PR and posts the review. The project's own commands come from the
@@ -185,10 +190,43 @@ add_label() { run gh api -X POST "repos/$REPO/issues/$1/labels" -f "labels[]=$2"
 del_label() { run gh api -X DELETE "repos/$REPO/issues/$1/labels/$2" >/dev/null 2>&1 || true; }
 comment()   { run gh api -X POST "repos/$REPO/issues/$1/comments" -f body="$2"$'\n\n<!-- agent-pipeline -->' >/dev/null; }
 
-count_file() { echo "$STATE_DIR/$1.$2.count"; }
-attempts()   { cat "$(count_file "$1" "$2")" 2>/dev/null || echo 0; }
-bump()       { if [[ $DRY_RUN == 1 ]]; then return 0; fi; mkdir -p "$STATE_DIR"; echo $(( $(attempts "$1" "$2") + 1 )) > "$(count_file "$1" "$2")"; }
-unbump()     { local c; c=$(attempts "$1" "$2"); if (( c > 0 )); then echo $((c-1)) > "$(count_file "$1" "$2")"; fi; }
+# Attempt counters of an issue live in one comment on it, so every machine that runs the pipeline sees the same numbers.
+# Only a comment written by a trusted login counts. Reading fails (instead of answering 0) when GitHub cannot be read.
+STATE_MARK='<!-- agent-pipeline state'
+read_state() { # issue -> "comment_id dev qa" ("- 0 0" when there is no such comment yet)
+  local allow
+  allow=$({ printf '%s\n' $ALLOWED_AUTHORS "$ME"; } | jq -R 'select(length > 0) | ascii_downcase' | jq -sc .) || return 1
+  gh api --paginate "repos/$REPO/issues/$1/comments?per_page=100" | jq -rs --argjson allow "$allow" --arg mark "$STATE_MARK" '
+    [ (add // [])[] | select((.user.login | ascii_downcase) as $u | $allow | index($u))
+      | select((.body // "") | startswith($mark)) ] | last
+    | if . == null then "- 0 0"
+      else . as $c | ($c.body | capture("state dev=(?<d>[0-9]+) qa=(?<q>[0-9]+)")) | "\($c.id) \(.d) \(.q)" end'
+}
+attempts() { # issue role(dev|qa)
+  local out id dev qa
+  out=$(read_state "$1") || return 1
+  read -r id dev qa <<<"$out"
+  [[ -n ${qa:-} ]] || return 1
+  if [[ $2 == dev ]]; then echo "$dev"; else echo "$qa"; fi
+}
+write_state() { # issue comment_id(or -) dev qa
+  local body
+  body="$STATE_MARK dev=$3 qa=$4 -->"$'\n'"🔢 Pipeline attempts: dev $3/$MAX_ATTEMPTS, QA $4/$MAX_ATTEMPTS."
+  if [[ $2 == - ]]; then comment "$1" "$body"
+  else run gh api -X PATCH "repos/$REPO/issues/comments/$2" -f body="$body"$'\n\n<!-- agent-pipeline -->' >/dev/null; fi
+}
+add_attempt() { # issue role delta(+1|-1)
+  local out id dev qa
+  out=$(read_state "$1") || return 1
+  read -r id dev qa <<<"$out"
+  [[ -n ${qa:-} ]] || return 1
+  if [[ $2 == dev ]]; then dev=$((dev + $3)); (( dev >= 0 )) || dev=0; else qa=$((qa + $3)); (( qa >= 0 )) || qa=0; fi
+  write_state "$1" "$id" "$dev" "$qa"
+}
+bump()   { add_attempt "$1" "$2" +1; }
+unbump() { add_attempt "$1" "$2" -1; }
+# Without the counter an issue could be retried for ever, so the run stops instead.
+no_counter() { log "#$1: the attempt counter could not be read or written on GitHub, stopping"; exit 1; }
 
 # Open issues (not PRs) with a label, oldest first, whose author we trust and that are not parked.
 next() {
@@ -207,8 +245,8 @@ PLANNING_STATUSES=""
 status_id() { # status name -> id (empty if the repository has no such status)
   if [[ -z $PLANNING_STATUSES ]]; then
     PLANNING_STATUSES=$(gh api graphql -F o="$OWNER" -F r="${REPO#*/}" -f query='query($o:String!,$r:String!){repository(owner:$o,name:$r){planningStatuses(first:20){nodes{id name}}}}' \
-      --jq '.data.repository.planningStatuses.nodes' 2>/dev/null || true)
-    [[ -n $PLANNING_STATUSES ]] || PLANNING_STATUSES='[]'
+      --jq '.data.repository.planningStatuses.nodes' 2>/dev/null) || PLANNING_STATUSES='[]'
+    [[ $PLANNING_STATUSES == '['* ]] || PLANNING_STATUSES='[]'
   fi
   jq -r --arg n "$1" '.[] | select(.name == $n) | .id' <<<"$PLANNING_STATUSES" | head -1
 }
@@ -317,7 +355,7 @@ branch_agent_config() { # dir
 install_role() { # role dir role_file
   local role=$1 dir=$2 src=$3 rel
   if [[ $AGENT_CLI == copilot ]]; then
-    AGENT_NAME=agent-pipeline-$role; rel=.github/agents/$AGENT_NAME.agent.md
+    AGENT_NAME=af-$role; rel=.github/agents/$AGENT_NAME.agent.md
     mkdir -p "$dir/.github/agents" || return 1
     sed "2,/^---\$/s/^name:.*/name: $AGENT_NAME/" "$src" >"$dir/$rel" || return 1
   else
@@ -344,7 +382,7 @@ agent_exec() { # dir out agent prompt tools log [timeout_cmd]
         --secret-env-vars=COPILOT_GITHUB_TOKEN,GH_TOKEN,GITHUB_TOKEN </dev/null) >"$log" 2>&1
   else
     # shellcheck disable=SC2086
-    (cd "$dir" && $tc claude -p "$prompt" --agent "$agent" --permission-mode acceptEdits \
+    (cd "$dir" && env -u GH_TOKEN -u GITHUB_TOKEN $tc claude -p "$prompt" --agent "$agent" --permission-mode acceptEdits --strict-mcp-config \
         --allowedTools "$tools" --disallowedTools "$DENY" --add-dir "$out" </dev/null) >"$log" 2>&1
   fi
 }
@@ -431,7 +469,8 @@ write_feedback_file() { # pr out
   } >"$2/feedback.md"
 }
 
-open_pr_number() { gh api "repos/$REPO/pulls?state=open&head=$OWNER:agent/issue-$1" --jq '.[0].number // empty' 2>/dev/null || true; }
+# on failure gh api prints the error body to stdout, so the output only counts when the call succeeded
+open_pr_number() { local n; n=$(gh api "repos/$REPO/pulls?state=open&head=$OWNER:agent/issue-$1" --jq '.[0].number // empty' 2>/dev/null) || n=""; echo "$n"; }
 
 on_issue_branch() { [[ $(git -C "$2" symbolic-ref --short -q HEAD 2>/dev/null) == "agent/issue-$1" ]]; }
 
@@ -465,13 +504,13 @@ dev_publish() { # issue mode dir start_sha out
     title=${title:0:200}; body=${body:0:60000}
     if ! grep -qiE "closes #$n([^0-9]|$)" <<<"$body"; then body+=$'\n\n'"Closes #$n"; fi
     f="$out/pr-final.md"; printf '%s\n' "$body" >"$f"
-    PR_URL=$(gh pr create --repo "$REPO" --base "$BASE_BRANCH" --head "$br" --title "$title" --body-file "$f") \
-      || { FAIL_WHY="the branch was pushed but \`gh pr create\` failed"; return 1; }
+    PR_URL=$(gh api -X POST "repos/$REPO/pulls" -f title="$title" -f head="$br" -f base="$BASE_BRANCH" -F body=@"$f" --jq .html_url) \
+      || { FAIL_WHY="the branch was pushed but the pull request could not be created"; return 1; }
     PR_VERB="opened"; pr=$(open_pr_number "$n")
   fi
   if [[ $mode == fix && -s $out/pr-comment.md && -n $pr ]]; then
     f="$out/pr-comment-final.md"; { head -c 60000 "$out/pr-comment.md"; printf '\n\n<!-- agent-pipeline -->\n'; } >"$f"
-    gh pr comment "$pr" --repo "$REPO" --body-file "$f" >&2 || log "#$n: could not post the dev agent's comment on PR #$pr"
+    gh api -X POST "repos/$REPO/issues/$pr/comments" -F body=@"$f" >/dev/null || log "#$n: could not post the dev agent's comment on PR #$pr"
   fi
   return 0
 }
@@ -492,7 +531,7 @@ qa_publish() { # issue pr dir start_sha out verdict
   if [[ $verdict == BLOCKED* && ! -s $out/review.md ]]; then return 0; fi   # a question needs no report
   if [[ ! -s $out/review.md ]]; then QA_WHY="the QA agent gave a verdict but wrote no report (review.md), so nothing could be posted"; return 1; fi
   f="$out/review-final.md"; { head -c 60000 "$out/review.md"; printf '\n\n<!-- agent-pipeline -->\n'; } >"$f"
-  gh pr review "$pr" --repo "$REPO" --comment --body-file "$f" >&2 || { QA_WHY="could not post the QA review on PR #$pr"; return 1; }
+  gh api -X POST "repos/$REPO/pulls/$pr/reviews" -f event=COMMENT -F body=@"$f" >/dev/null || { QA_WHY="could not post the QA review on PR #$pr"; return 1; }
   return 0
 }
 
@@ -512,12 +551,12 @@ dev_step() { # issue mode(new|fix)
   if [[ $mode == fix ]]; then from=needs-fix; fi
   if [[ $(issue_points "$n" 2>/dev/null || true) == 7 ]]; then
     escalate "$n" "$from" "the issue is estimated at 7 points (more than a week): it has to be split into smaller issues first"; return; fi
-  tries=$(attempts "$n" dev)
+  tries=$(attempts "$n" dev) || no_counter "$n"
   if (( tries >= MAX_ATTEMPTS )); then escalate "$n" "$from" "the dev agent already ran $tries times without getting a PR through QA"; return; fi
   log "#$n: dev ($mode), run $((tries+1))/$MAX_ATTEMPTS"
   add_label "$n" in-progress; del_label "$n" "$from"
   RESTORE_ISSUE=$n; RESTORE_LABEL=$from
-  bump "$n" dev
+  bump "$n" dev || no_counter "$n"
   if ! dir=$(prep_worktree "$n"); then
     comment "$n" "⚠️ Dev run $((tries+1))/$MAX_ATTEMPTS could not prepare its worktree (is \`origin/$BASE_BRANCH\` reachable?). Nothing was run."
     RESTORE_ISSUE=""; del_label "$n" in-progress; add_label "$n" "$from"; return
@@ -546,7 +585,7 @@ dev_step() { # issue mode(new|fix)
       comment "$n" "🛑 **Dev is blocked**: ${ROLE_RESULT#BLOCKED }" ;;
     dry) RESTORE_ISSUE="" ;;
     *)
-      if (( ROLE_LIMITED )); then unbump "$n" dev; stop_for_limit; fi
+      if (( ROLE_LIMITED )); then unbump "$n" dev || log "#$n: could not give the attempt back"; stop_for_limit; fi
       comment "$n" "⚠️ Dev run $((tries+1))/$MAX_ATTEMPTS failed: ${FAIL_WHY:-the agent produced no result} (log on the machine running the pipeline: \`${ROLE_LOG#"$ROOT"/}\`)."
       RESTORE_ISSUE=""; del_label "$n" in-progress; add_label "$n" "$from" ;;
   esac
@@ -558,7 +597,8 @@ detect_chrome() { # prints a Chrome/Chromium binary, or nothing
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
       "/Applications/Chromium.app/Contents/MacOS/Chromium" \
       "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" \
-      "$(command -v google-chrome chromium chromium-browser 2>/dev/null | head -1)"; do
+      "$(command -v google-chrome chromium chromium-browser 2>/dev/null | head -1)" \
+      /opt/pw-browsers/chromium; do
     if [[ -n $c && -x $c ]]; then printf '%s' "$c"; return 0; fi
   done
   return 0
@@ -675,9 +715,9 @@ try_auto_merge() { # issue pr
     *)       AUTOMERGE_WHY="CI status could not be read (the token needs the Actions: read permission), so nothing was merged blindly"; return 1 ;;
   esac
   if [[ $DRY_RUN == 1 ]]; then log "[dry-run] would squash-merge PR #$pr at ${head:0:7}"; return 0; fi
-  # --match-head-commit: merge exactly the commit that QA and CI looked at, nothing pushed after that
-  if ! gh pr merge "$pr" --repo "$REPO" --squash --match-head-commit "$head" >&2; then
-    AUTOMERGE_WHY="\`gh pr merge\` was refused (branch protection, conflicts or missing permission)"; return 1; fi
+  # sha: merge exactly the commit that QA and CI looked at, nothing pushed after that
+  if ! gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash -f sha="$head" >&2; then
+    AUTOMERGE_WHY="the merge was refused by GitHub (branch protection, conflicts or missing permission)"; return 1; fi
   # "Closes #N" only closes the issue when the PR targets the repository's default branch
   gh api -X PATCH "repos/$REPO/issues/$n" -f state=closed -f state_reason=completed >/dev/null 2>&1 || true
   return 0
@@ -685,12 +725,12 @@ try_auto_merge() { # issue pr
 
 qa_step() { # issue
   local n=$1 tries pr dir out evidence chrome start="" ci="n/a" rc=0
-  tries=$(attempts "$n" qa)
+  tries=$(attempts "$n" qa) || no_counter "$n"
   if (( tries >= MAX_ATTEMPTS )); then escalate "$n" in-review "the QA agent already ran $tries times without a verdict"; return; fi
   pr=$(open_pr_number "$n")
   if [[ -z $pr ]]; then escalate "$n" in-review "no open pull request for branch agent/issue-$n"; return; fi
   log "#$n: qa on PR #$pr, run $((tries+1))/$MAX_ATTEMPTS"
-  bump "$n" qa
+  bump "$n" qa || no_counter "$n"
   if ! dir=$(prep_worktree "$n"); then
     comment "$n" "⚠️ QA run $((tries+1))/$MAX_ATTEMPTS could not prepare its worktree (is \`origin/$BASE_BRANCH\` reachable?). Nothing was run."; return
   fi
@@ -727,7 +767,7 @@ CI state of the PR head when you started: $ci (the runner looks again after your
     BLOCKED*) del_label "$n" in-review; add_label "$n" needs-human
               comment "$n" "🛑 **QA is blocked**: ${ROLE_RESULT#BLOCKED }" ;;
     DRY_RUN) ;;
-    *)        if (( ROLE_LIMITED )); then unbump "$n" qa; stop_for_limit; fi
+    *)        if (( ROLE_LIMITED )); then unbump "$n" qa || log "#$n: could not give the attempt back"; stop_for_limit; fi
               comment "$n" "⚠️ QA run $((tries+1))/$MAX_ATTEMPTS produced no verdict." ;;
   esac
 }
@@ -786,7 +826,7 @@ preflight() {
   if [[ -n $(git status --porcelain -- "${AGENTS_DIR#"$ROOT"/}" 2>/dev/null) ]]; then
     pf_warn "uncommitted changes in ${AGENTS_DIR#"$ROOT"/}: this run uses your local version, not what is on origin"; fi
   for r in dev qa; do [[ -f $ROLES_DIR/$r.md ]] || pf_fail "missing role file $ROLES_DIR/$r.md"; done
-  pf_ok "agent-pipeline${PLUGIN_VERSION:+ $PLUGIN_VERSION}, roles from $ROLES_DIR"
+  pf_ok "af${PLUGIN_VERSION:+ $PLUGIN_VERSION}, roles from $ROLES_DIR"
   if (( CONFIG_LOADED )); then pf_ok "settings read from ${AGENTS_DIR#"$ROOT"/}/config"; else pf_warn "no ${AGENTS_DIR#"$ROOT"/}/config: agents may not run any project command"; fi
   if [[ -f $AGENTS_DIR/project.md ]]; then pf_ok "project context: ${AGENTS_DIR#"$ROOT"/}/project.md"; else pf_warn "no ${AGENTS_DIR#"$ROOT"/}/project.md: the agents are told nothing about the project"; fi
   if have=$(gh api --paginate "repos/$REPO/labels?per_page=100" --jq '.[].name' 2>/dev/null); then
@@ -799,7 +839,7 @@ preflight() {
   if [[ -n $chrome ]]; then pf_ok "Chrome for QA screenshots: $chrome"; else pf_warn "no Chrome/Chromium found (CHROME_PATH): QA cannot take screenshots, visual criteria will be UNVERIFIED"; fi
   pf_ok "trusted issue authors: $ALLOWED_AUTHORS"
   if [[ -d $STATE_DIR/lock ]]; then pf_warn "$STATE_DIR/lock exists: another run.sh is active, or one crashed (then remove it)"; fi
-  inprog=$(gh api "repos/$REPO/issues?state=open&labels=in-progress&per_page=100" --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")' 2>/dev/null || true)
+  inprog=$(gh api "repos/$REPO/issues?state=open&labels=in-progress&per_page=100" --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")' 2>/dev/null) || inprog=""
   if [[ -n $inprog ]]; then pf_warn "issues labelled in-progress: $inprog. Fine if a run is active; after a crash, swap the label back to ready or needs-fix"; fi
   return "$PF_FAIL"
 }
@@ -871,7 +911,10 @@ main() {
     sync)   sync_merged; return ;;
     reset)  issue=${2:-}
             [[ $issue =~ ^[0-9]+$ ]] || { echo "usage: run.sh reset <issue number>" >&2; exit 2; }
-            rm -f "${STATE_DIR:?}/$issue".dev.count "${STATE_DIR:?}/$issue".qa.count
+            local state id
+            state=$(read_state "$issue") || { echo "could not read the counters of #$issue on GitHub" >&2; exit 1; }
+            id=${state%% *}
+            if [[ $id != - ]]; then write_state "$issue" "$id" 0 0 || { echo "could not clear the counters of #$issue" >&2; exit 1; }; fi
             echo "counters for #$issue cleared"; return ;;
     loop|once) ;;
     *) echo "usage: run.sh [loop|once|status|sync|reset N|doctor|labels|selftest]" >&2; exit 2 ;;

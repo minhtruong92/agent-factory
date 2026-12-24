@@ -5,8 +5,8 @@ set -uo pipefail
 case "${1:-} ${2:-}" in
   "--version "*) echo "GitHub Copilot CLI 0.0.0-fake."; exit 0 ;;
   "plugin list")
-    if [[ -n ${FAKE_COPILOT_PLUGIN:-} ]]; then jq -nc --arg p "$FAKE_COPILOT_PLUGIN" '[{name: "agent-pipeline", enabled: true, rootPath: $p}]'
-    elif [[ -n ${FAKE_COPILOT_REMOTE:-} ]]; then echo '[{"name": "agent-pipeline", "enabled": true, "source": "installed", "marketplace": "agent-factory"}]'
+    if [[ -n ${FAKE_COPILOT_PLUGIN:-} ]]; then jq -nc --arg p "$FAKE_COPILOT_PLUGIN" '[{name: "af", enabled: true, rootPath: $p}]'
+    elif [[ -n ${FAKE_COPILOT_REMOTE:-} ]]; then echo '[{"name": "af", "enabled": true, "source": "installed", "marketplace": "agent-factory"}]'
     else echo '[]'; fi
     exit 0 ;;
 esac
@@ -27,7 +27,7 @@ done
 
 file=.github/agents/$agent.agent.md
 if [[ ! -f $file ]] || [[ $(sed -n 's/^name: *//p' "$file" | head -1) != "$agent" ]]; then echo "No such agent: $agent" >&2; exit 1; fi
-role=${agent#agent-pipeline-}
+role=${agent#af-}
 { echo "== $role"; printf '%s\n' "${flags[@]}"; } >>"$FAKE_DIR/copilot.flags"
 printf 'COPILOT_ALLOW_ALL=%s\nCOPILOT_ASSISTED_APPROVAL=%s\n' "${COPILOT_ALLOW_ALL-unset}" "${COPILOT_ASSISTED_APPROVAL-unset}" >"$FAKE_DIR/copilot.env"
 cp "$file" "$FAKE_DIR/copilot-role.$role"

@@ -21,7 +21,7 @@ for all of them). For every `FAIL` and `WARN` say what it means for the user and
 - `gh` not logged in: `gh auth login` (token needs Contents, Issues, Pull requests: write and Actions: read).
 - issues left `in-progress` after a crash: swap the label back to `ready` or `needs-fix`, then
   `scripts/agents/run.sh reset <issue number>`.
-- no `.agents/config` or `.agents/project.md`: run `/agent-pipeline:init`.
+- no `.agents/config` or `.agents/project.md`: run `/af:init`.
 
 `doctor` does not start an agent. To prove what the real agent CLI may and may not do on this machine, the user can also
 run `scripts/agents/run.sh selftest` (one tiny model call); suggest it before a first live run.

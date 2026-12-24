@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fake `gh` for scripts/agents/test/run-tests.sh. Emulates only the GitHub API calls run.sh makes, on a JSON file.
+# Fake `gh` for test/run-tests.sh. Emulates only the GitHub API calls run.sh makes, on a JSON file.
 # State: $FAKE_DIR/state.json   Remote git repository: $FAKE_ORIGIN (bare)   Log of every call: $FAKE_DIR/gh.log
 set -uo pipefail
 S=$FAKE_DIR/state.json
@@ -32,7 +32,8 @@ api() {
       -X) method=$2; shift 2 ;;
       --paginate) paginate=1; shift ;;
       --jq|-q) JQ_EXPR=$2; shift 2 ;;
-      -f|-F|--field|--raw-field) F[${2%%=*}]=${2#*=}; shift 2 ;;
+      -f|--raw-field) F[${2%%=*}]=${2#*=}; shift 2 ;;
+      -F|--field) local v=${2#*=}; [[ $v != @* ]] || v=$(cat "${v#@}"); F[${2%%=*}]=$v; shift 2 ;;   # -F key=@file reads it
       -*) shift ;;
       *) if [[ -z $endpoint ]]; then endpoint=$1; fi; shift ;;
     esac
@@ -41,6 +42,7 @@ api() {
   [[ $endpoint == *\?* ]] && qs=${endpoint#*\?}
   q() { tr '&' '\n' <<<"$qs" | sed -n "s/^$1=//p" | head -1; }
   ep=${ep#repos/$REPO_NAME/}
+  ep=${ep#'repos/{owner}/{repo}/'}
   local n sub
   case "$method $ep" in
     "GET user") [[ -z ${FAKE_NOT_LOGGED_IN:-} ]] || { echo "gh: To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
@@ -49,7 +51,14 @@ api() {
     "GET labels")
       out "$(printf '%s\n' requirement ready in-progress in-review needs-fix qa-passed needs-human points-1 points-2 points-3 points-5 \
         | grep -vxF "${FAKE_LABELS_MISSING:-@none@}" | jq -R '{name: .}' | jq -sc .)" ;;
-    "GET graphql"|"POST graphql") exit 1 ;;
+    "GET repos/{owner}/{repo}") out "{\"full_name\":\"$REPO_NAME\"}" ;;
+    "GET graphql"|"POST graphql")   # refused the way a Claude Code cloud session refuses it: an error body on stdout
+      echo '{"message":"GitHub GraphQL is not available from Claude Code sessions"}'; exit 1 ;;
+    "POST labels") [[ -z ${FAKE_LABEL_EXISTS:-} ]] || { echo '{"message":"Validation Failed"}'; exit 1; } ;;
+    "PATCH labels/"*) : ;;
+    "PATCH issues/comments/"*)
+      [[ -z ${FAKE_STATE_FAIL:-} ]] || { echo '{"message":"Server Error"}'; exit 1; }
+      upd --argjson id "${ep##*/}" --arg b "${F[body]}" '(.comments[] | select(.id == $id) | .body) = $b' ;;
     "GET issues")
       local label state; label=$(q labels); state=$(q state)
       out "$(jq -c --arg l "$label" --arg st "${state:-open}" '[.issues[] | select(.state == $st) | select(.labels | index($l)) |
@@ -59,6 +68,7 @@ api() {
       if [[ $n == */* ]]; then sub=${n#*/}; n=${n%%/*}; fi
       if [[ -z $sub ]]; then out "$(issue_json "$n")"
       elif [[ $sub == comments ]]; then
+        [[ -z ${FAKE_COMMENTS_FAIL:-} ]] || { echo '{"message":"Server Error"}'; exit 1; }
         out "$(jq -c --argjson n "$n" '[.comments[] | select(.issue == $n) | {id, body, created_at, user: {login: .user}}]' "$S")"
       else out '[]'; fi ;;
     "PATCH issues/"*)
@@ -75,8 +85,24 @@ api() {
       ;;
     "POST issues/"*/comments)
       n=${ep#issues/}; n=${n%%/*}
+      [[ -z ${FAKE_STATE_FAIL:-} || ${F[body]} != '<!-- agent-pipeline state'* ]] || { echo '{"message":"Server Error"}'; exit 1; }
       upd --argjson n "$n" --arg b "${F[body]}" --arg t "$(now)" '.comments += [{id: (.comments | length + 1), issue: $n, user: "alice", body: $b, created_at: $t}]'
       ;;
+    "POST pulls")
+      [[ -z ${FAKE_PR_CREATE_FAIL:-} ]] || { echo '{"message":"Resource not accessible by personal access token"}'; exit 1; }
+      local num; num=$(jq '.next_pr' "$S"); upd '.next_pr += 1'
+      upd --argjson n "$num" --arg t "${F[title]}" --arg b "${F[body]}" --arg br "${F[head]}" \
+        '.pulls += [{number: $n, title: $t, body: $b, branch: $br, state: "open", merged_at: null}]'
+      out "{\"number\":$num,\"html_url\":\"https://github.com/$REPO_NAME/pull/$num\"}" ;;
+    "POST pulls/"*/reviews)
+      [[ -z ${FAKE_REVIEW_FAIL:-} ]] || { echo '{"message":"review refused"}'; exit 1; }
+      n=${ep#pulls/}; n=${n%%/*}
+      upd --argjson n "$n" --arg b "${F[body]}" --arg t "$(now)" '.reviews += [{pr: $n, user: "alice", state: "COMMENTED", body: $b, submitted_at: $t}]' ;;
+    "PUT pulls/"*/merge)
+      [[ -z ${FAKE_MERGE_FAIL:-} ]] || { echo '{"message":"merge refused"}'; exit 1; }
+      n=${ep#pulls/}; n=${n%%/*}
+      upd --argjson n "$n" --arg t "$(now)" '(.pulls[] | select(.number == $n)) |= (.state = "closed" | .merged_at = $t)'
+      echo "merged $n at ${F[sha]}" >>"$FAKE_DIR/merges.log" ;;
     "GET pulls")
       local head state2; head=$(q head); state2=$(q state)
       out "$(jq -c --arg h "${head#*:}" --arg st "$state2" '[.pulls[] | select(.branch == $h) | select($st == "all" or .state == $st) |
@@ -99,48 +125,8 @@ api() {
   esac
 }
 
-pr_cmd() {
-  local sub=$1; shift
-  local title="" body="" bodyfile="" head="" pr="" merge_sha=""
-  while (($#)); do
-    case $1 in
-      --title) title=$2; shift 2 ;;
-      --body) body=$2; shift 2 ;;
-      --body-file) bodyfile=$2; shift 2 ;;
-      --head) head=$2; shift 2 ;;
-      --match-head-commit) merge_sha=$2; shift 2 ;;
-      --repo|--base) shift 2 ;;
-      --comment|--squash) shift ;;
-      -*) shift ;;
-      *) pr=$1; shift ;;
-    esac
-  done
-  [[ -n $bodyfile ]] && body=$(cat "$bodyfile")
-  case $sub in
-    create)
-      [[ -z ${FAKE_PR_CREATE_FAIL:-} ]] || { echo "GraphQL: Resource not accessible by personal access token (createPullRequest)" >&2; exit 1; }
-      [[ -n $head ]] || head=$(git rev-parse --abbrev-ref HEAD)
-      local n; n=$(jq '.next_pr' "$S"); upd '.next_pr += 1'
-      upd --argjson n "$n" --arg t "$title" --arg b "$body" --arg br "$head" \
-        '.pulls += [{number: $n, title: $t, body: $b, branch: $br, state: "open", merged_at: null}]'
-      echo "https://github.com/$REPO_NAME/pull/$n" ;;
-    review)
-      [[ -z ${FAKE_REVIEW_FAIL:-} ]] || { echo "review refused" >&2; exit 1; }
-      upd --argjson n "$pr" --arg b "$body" --arg t "$(now)" '.reviews += [{pr: $n, user: "alice", state: "COMMENTED", body: $b, submitted_at: $t}]' ;;
-    comment)
-      upd --argjson n "$pr" --arg b "$body" --arg t "$(now)" '.comments += [{id: (.comments | length + 1), issue: $n, user: "alice", body: $b, created_at: $t}]' ;;
-    merge)
-      [[ -z ${FAKE_MERGE_FAIL:-} ]] || { echo "merge refused" >&2; exit 1; }
-      upd --argjson n "$pr" --arg t "$(now)" '(.pulls[] | select(.number == $n)) |= (.state = "closed" | .merged_at = $t)'
-      echo "merged $pr at $merge_sha" >>"$FAKE_DIR/merges.log" ;;
-    *) echo "fake gh: pr $sub not supported" >&2 ;;
-  esac
-}
-
 case ${1:-} in
-  label) exit 0 ;;   # `gh label create ...` (only the log line matters)
   api) shift; api "$@" ;;
   repo) echo "$REPO_NAME" ;;
-  pr) shift; pr_cmd "$@" ;;
-  *) echo "fake gh: '$*' not supported" >&2; exit 1 ;;
+  *) echo "fake gh: '$*' not supported (porcelain like gh pr / gh issue does not work in cloud sessions)" >&2; exit 1 ;;
 esac

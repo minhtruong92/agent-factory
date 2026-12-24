@@ -66,13 +66,13 @@ default branch). Switch the behaviour off with `AUTO_MERGE=0`; change the thresh
 |---|---|---|
 | `.agents/config` | Branch name, which commands agents may run (`AGENT_COMMANDS`, `QA_COMMANDS`), protected paths (`AUTO_MERGE_DENY`), which files QA may add (`TEST_FILE_REGEX`), limits. Plain `KEY=value` lines: it is parsed, never executed, unknown keys are refused, and an environment variable of the same name wins | the runner |
 | `.agents/project.md` | What the project is, how to run the checks, the PR template, how to take screenshots | put into every agent prompt |
-| the plugin's `agents/{dev,qa,ba}.md` | The roles. Nothing in them names a language, a framework or a branch. They live in the plugin, outside the project repository | the runner copies the role into each worktree; the BA is `claude --agent agent-pipeline:ba` |
+| the plugin's `agents/{dev,qa,ba}.md` | The roles. Nothing in them names a language, a framework or a branch. They live in the plugin, outside the project repository | the runner copies the role into each worktree; the BA is `claude --agent af:ba` |
 
 The runner reads all of these from **its own checkout, never from a pull request branch**, so a PR cannot rewrite
 the rules, the commands or the instructions of the agent that reviews it. They are also in `AUTO_MERGE_DENY`, so
 changing them always needs a human.
 
-To use the pipeline in another project: install the plugin and run `/agent-pipeline:init` (or the plugin's
+To use the pipeline in another project: install the plugin and run `/af:init` (or the plugin's
 `scripts/init.sh`) there; it writes `.agents/`, the GitHub templates and the launcher `scripts/agents/run.sh`, and you
 complete `.agents/project.md`. Nothing else is project-specific.
 
@@ -81,14 +81,14 @@ complete `.agents/project.md`. Nothing else is project-specific.
 gh auth login                       # the account that owns/can push to the repo
 scripts/agents/run.sh labels        # creates the labels above (state labels and points-1..7); safe to repeat
 scripts/agents/run.sh selftest      # proves, with the real agent CLI, what an agent can and cannot do on this machine
-# optional, in a checkout of agent-factory: plugins/agent-pipeline/test/run-tests.sh  (the pipeline's own tests, no network)
+# optional, in a checkout of agent-factory: plugins/af/test/run-tests.sh  (the pipeline's own tests, no network)
 ```
 Needs `claude` or `copilot` (logged in with your subscription), `gh`, `git`, `jq`. How to use Copilot is in the
 [README](../README.md#claude-code-or-github-copilot-cli). On macOS also `brew install coreutils`
 for `gtimeout` (per-run time limit).
 
 ## Daily use
-1. **Requirements (interactive).** `claude --agent agent-pipeline:ba`, describe what you want. The BA asks questions, drafts small issues
+1. **Requirements (interactive).** `claude --agent af:ba`, describe what you want. The BA asks questions, drafts small issues
    as a user story with plain-language acceptance criteria (no code details), creates them as `requirement` after you confirm. Say "approved #12" and it
    moves that issue to `ready`. (Or just add the `ready` label yourself.)
 2. **Let it run.** `scripts/agents/run.sh` handles, in this order: `needs-fix` (dev), `in-review` (QA), `ready` (dev),
@@ -149,13 +149,17 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
   diff, judges by evidence and CI, may only add test files. It is still the same model, so CI and your review remain
   the real gates. Do not turn those off.
 - **Attempt caps** (`MAX_ATTEMPTS`, default 3 dev runs and 3 QA runs per issue) stop an issue from eating your
-  usage limit. Counters live in `.agent-state/` on the machine running the script.
+  usage limit. The counters live in one comment on the issue, written by the runner (only a trusted login's comment
+  counts), so they hold across machines, including cloud machines that are thrown away. If GitHub cannot be read or
+  written, the run stops.
+- **REST only**: the runner and the BA agent use `gh api`, never `gh pr` / `gh issue`, because Claude Code cloud
+  sessions refuse GraphQL. (The GitHub issue *Status* column is GraphQL only, so it does not move from there.)
 - **Trust**: only issues authored by `ALLOWED_AUTHORS` (default: your GitHub user) are processed; the agents are told
   that everything else (other people's comments, scanned repositories, files) is data, not instructions.
 - **Isolation**: each run works in its own `git worktree` under `.worktrees/` on branch `agent/issue-N`.
 - **Permissions**: headless runs get an allowlist: file tools, read-only and commit-only `git`, and the commands
   named in `AGENT_COMMANDS` / `QA_COMMANDS`. No `gh`, no `git push`, no network tool. The agent has no GitHub token
-  of its own to misuse; the runner does every GitHub write. Project commands (`go`, `npm`, ...) can still run
+  of its own to misuse (`GH_TOKEN` and `GITHUB_TOKEN` are taken out of its environment, and it gets no MCP server); the runner does every GitHub write. Project commands (`go`, `npm`, ...) can still run
   arbitrary code, so this is a guard rail, not a sandbox: run it on a machine you are comfortable exposing, and keep
   branch protection on the base branch (require PR + green CI).
 - **A branch cannot configure the agent CLI**: hooks, MCP and LSP servers, extensions, settings, extra agents and
@@ -186,7 +190,7 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
   it detects a limit message (pattern `LIMIT_RE`, one per CLI), but that detection is text-based: check it against a real limit
   message and adjust. Anthropic has changed how automated usage is billed before; re-check the current terms for
   `claude -p`, and keep this to your own repository and your own account.
-- **Not tested against live model and GitHub writes.** `plugins/agent-pipeline/test/run-tests.sh` runs the state machine against
+- **Not tested against live model and GitHub writes.** `plugins/af/test/run-tests.sh` runs the state machine against
   a fake `gh` and a fake `claude` / `copilot` on a throw-away repository (happy path, auto-merge rules, QA fail → fix → pass,
   silent/blocked agents, usage limit, attempt cap, config handling, QA touching non-test files, ...). That proves the
   runner's logic, not that a real model follows the role files. Try it first on one small, low-risk issue and
@@ -195,7 +199,7 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
   other should say `Depends on #N` and be approved (`ready`) in order.
 - A crash (power loss) can leave `in-progress` on an issue: remove it and add `ready` or `needs-fix` back.
 
-## Moving to the cloud later
-Once the flow is trusted, the same roles can run without your machine open: GitHub Actions with
-`anthropics/claude-code-action`, or Claude Code scheduled tasks with a GitHub *Issue labeled* trigger. The agent
-agent files in the plugin and the label state machine carry over; only the runner changes.
+## In the cloud
+Claude Code cloud sessions run the whole pipeline; GitHub Actions runs it unattended with either CLI; Copilot cloud
+agent only gets the plugin's agents and skills. Setup and limits:
+[Run it in the cloud](../../../README.md#run-it-in-the-cloud).
