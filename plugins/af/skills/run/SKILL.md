@@ -29,9 +29,9 @@ itself.
    1. Run `<runner> next`. It prints `ACTION=`:
       - `idle`: nothing is waiting. Leave the loop.
       - `busy`: another session is working on an issue. Leave the loop and say so.
-      - `dev` or `qa`: a job, with `ISSUE`, `DIR`, `ROLE_FILE` and `PROMPT_FILE`.
-   2. Start **one new sub-agent** for the job, with the agent type `af:dev` or `af:qa` if your tool list has it and a
-      general one otherwise. Its task, with the paths filled in: "Read ROLE_FILE and then PROMPT_FILE, and follow them.
+      - `dev` or `qa`: a job, with `AGENT`, `ISSUE`, `DIR`, `ROLE_FILE` and `PROMPT_FILE`.
+   2. Start **one new sub-agent** for the job, with the agent type `af:` plus the `AGENT` value (`af:dev`, `af:qa` or `af:qc`)
+      if your tool list has it and a general one otherwise. Its task, with the paths filled in: "Read ROLE_FILE and then PROMPT_FILE, and follow them.
       Work only inside DIR." Give it nothing else, and wait for it to finish. A QA sub-agent is always a new one: it
       must not have seen how the code was written.
    3. Hand its last `RESULT:` line to the runner, unchanged, through a quoted here-document:

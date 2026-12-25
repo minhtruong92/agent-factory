@@ -927,8 +927,10 @@ t_init_refuses_bad_input() {
 t_fresh_project_runs_end_to_end() {
   bare_project fresh-project; echo "module x" >"$REPO_DIR/go.mod"
   run_init
-  queue dev ok; queue qa pass
-  local saved=$RUNNER; RUNNER=$REPO_DIR/scripts/agents/run.sh; EXTRA_ENV=(AGENT_PIPELINE_HOME="$SRC")
+  # init sets black-box QA, so the project needs a qa-env/ (normally the developer's first task)
+  qa_env_files "$REPO_DIR"; git -C "$REPO_DIR" push -q origin main
+  queue dev ok; mkdir -p "$E/tmp"
+  local saved=$RUNNER; RUNNER=$REPO_DIR/scripts/agents/run.sh; EXTRA_ENV=(AGENT_PIPELINE_HOME="$SRC" TMPDIR="$E/tmp")
   run_once doctor
   eq "doctor: exit code" "$RC" 0
   has "doctor: passes" "$OUTPUT" "All required checks passed"
@@ -936,6 +938,7 @@ t_fresh_project_runs_end_to_end() {
   run_once loop
   RUNNER=$saved
   eq "dev then QA through the launcher" "$(labels)" "points-5,qa-passed"
+  eq "QA was black-box" "$(cut -f1 "$FAKE/claude.log" | tr '\n' ' ')" "dev qc "
   local dev_tools; dev_tools=$(awk -F'\t' '$1 == "dev" {print $2}' "$FAKE/claude.log" | head -1)
   has "the stack's commands are allowed" "$dev_tools" "$(rule go)"
   hasnt "other stacks' commands are not" "$dev_tools" "$(rule npm)"
@@ -1221,7 +1224,7 @@ t_agents_and_skills_are_wellformed() {
     eq "skill $n: name matches the folder" "$(sed -n 's/^name: *//p' "$f" | head -1)" "$n"
     check "skill $n: has a description" grep -q '^description: ' "$f"
   done
-  check "three roles shipped" test "$(ls "$SRC"/agents/*.md | wc -l | tr -d ' ')" = 3
+  check "four roles shipped" test "$(ls "$SRC"/agents/*.md | wc -l | tr -d ' ')" = 4
 }
 
 t_roles_and_skills_name_no_project() {
@@ -1423,6 +1426,98 @@ t_session_doctor_needs_no_agent_cli() {
   has "says which mode" "$OUTPUT" "session mode"
   hasnt "no CLI check" "$OUTPUT" "claude found"
   hasnt "no CLI check either" "$OUTPUT" "copilot found"
+}
+
+# ---- black-box QA: no source code for the tester, the developer's qa-env/ starts the app ------------------------
+# A branch whose qa-env/ records when it is started and stopped, and with which tokens.
+qa_env_files() { # worktree [exit code of up.sh]
+  mkdir -p "$1/qa-env"
+  cat >"$1/qa-env/up.sh" <<UP
+echo "up token=\${GH_TOKEN:-none} work=\$QA_WORK_DIR" >>"$E/env.log"
+exit ${2:-0}
+UP
+  echo "echo down >>\"$E/env.log\"" >"$1/qa-env/down.sh"
+  echo "Open http://localhost:3000 as demo/demo." >"$1/qa-env/README.md"
+  ( cd "$1" && git add qa-env && git commit -qm "chore: qa environment" )
+}
+blackbox_env() { # name points
+  new_env "$1" "$2"; mkdir -p "$E/tmp"
+  EXTRA_ENV=(QA_MODE=blackbox TMPDIR="$E/tmp" GH_TOKEN=secret-token)
+}
+# Pushes a dev branch with (or without) qa-env/ and puts the issue in review, through session mode.
+dev_job_with_env() { # [exit code of up.sh | none]
+  run_once next
+  dev_work; [[ ${1:-0} == none ]] || qa_env_files "$(job DIR)" "${1:-0}"
+  run_once finish 1 "RESULT: DONE added it"
+}
+
+t_blackbox_qa_sees_no_source() {
+  blackbox_env blackbox-pass 2
+  run_once next
+  has "dev is asked for the environment" "$(cat "$(job PROMPT_FILE)")" "qa-env/up.sh"
+  dev_work; qa_env_files "$(job DIR)"; run_once finish 1 "RESULT: DONE added it"
+  : >"$E/env.log"
+  run_once
+  eq "exit code" "$RC" 0
+  eq "the black-box role ran" "$(cut -f1 "$FAKE/claude.log")" qc
+  has "outside the repository" "$(cat "$FAKE/qc.cwd")" "$E/tmp/af-qc-issue-1-"
+  hasnt "no source in its folder" "$(cat "$FAKE/qc.files")" "feature.txt"
+  hasnt "no PR text" "$(cat "$FAKE/qc.files")" "pr.md"
+  hasnt "not told where the source is" "$(cat "$FAKE/last-prompt.qc")" "$REPO_DIR"
+  has "gets the guide" "$(cat "$FAKE/qc.env.md")" "demo/demo"
+  hasnt "no build commands" "$(role_allow qc)" "$(rule go)"
+  hasnt "no git" "$(role_allow qc)" "git"
+  has "may use the app" "$(role_allow qc)" "$(rule node)"
+  [[ $TEST_CLI == copilot ]] || has "may not read the clone" "$(cat "$FAKE/denied.qc")" "Read(/$REPO_DIR/**)"
+  has "app started without the token" "$(cat "$E/env.log")" "up token=none work=$E/tmp/af-qc-issue-1-"
+  eq "app stopped" "$(tail -1 "$E/env.log")" down
+  eq "the folder is gone" "$(ls "$E/tmp")" ""
+  has "review posted" "$(jq -r '.reviews[].body' "$FAKE/state.json")" "All criteria pass"
+  has "screenshot published" "$(evidence_files)" "01-screen-light.png"
+  eq "a change of qa-env/ waits for a person" "$(labels)" "points-2,qa-passed"
+  has "reason" "$(comments)" "which decides what QA tested"
+}
+
+t_blackbox_small_issue_is_merged_when_the_environment_exists_already() {
+  blackbox_env blackbox-merge 2
+  qa_env_files "$REPO_DIR"; git -C "$REPO_DIR" push -q origin main
+  queue dev ok; run_once; run_once
+  eq "merged" "$(merged)" 1
+}
+
+t_blackbox_without_environment_goes_back_to_dev() {
+  blackbox_env blackbox-no-env 2
+  dev_job_with_env none; run_once
+  eq "no QA agent" "$(agent_runs)" 0
+  eq "back to dev" "$(labels)" "needs-fix,points-2"
+  has "review says why" "$(jq -r '.reviews[].body' "$FAKE/state.json")" "is missing on the branch"
+  eq "the folder is gone" "$(ls "$E/tmp")" ""
+}
+
+t_blackbox_environment_that_fails_goes_back_to_dev() {
+  blackbox_env blackbox-env-fails 2
+  dev_job_with_env 3; run_once
+  eq "no QA agent" "$(agent_runs)" 0
+  eq "back to dev" "$(labels)" "needs-fix,points-2"
+  has "review says why" "$(jq -r '.reviews[].body' "$FAKE/state.json")" "failed (exit code 3)"
+  eq "stopped again" "$(tail -1 "$E/env.log")" down
+}
+
+t_blackbox_in_a_session() {
+  blackbox_env blackbox-session 2
+  dev_job_with_env 0; : >"$E/env.log"
+  run_once next
+  eq "a qa job" "$(job ACTION)" qa
+  eq "for the black-box agent" "$(job AGENT)" qc
+  has "role" "$(job ROLE_FILE)" "agents/qc.md"
+  hasnt "app still running" "$(tail -1 "$E/env.log")" down
+  local box; box=$(job DIR)
+  run_once abort 1
+  eq "abort stops the app" "$(tail -1 "$E/env.log")" down
+  check "abort removes the folder" test ! -e "$box"
+  run_once next; qa_work; run_once finish 1 "RESULT: FAIL it does nothing"
+  eq "failed" "$(labels)" "needs-fix,points-2"
+  eq "finish stops the app" "$(tail -1 "$E/env.log")" down
 }
 
 for TEST_CLI in $CLIS; do

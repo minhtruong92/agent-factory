@@ -4,18 +4,20 @@
 #   new runner    : prompt has "Output dir:"; the agent only commits locally and writes files there
 #   legacy runner : the agent itself pushes and talks to GitHub through gh
 set -uo pipefail
-prompt=""; role=""; tools=""
+prompt=""; role=""; tools=""; denied=""
 while (($#)); do
   case $1 in
     -p) prompt=$2; shift 2 ;;
     --agent) role=$2; shift 2 ;;
     --allowedTools) tools=$2; shift 2 ;;
-    --permission-mode|--disallowedTools|--add-dir) shift 2 ;;
+    --disallowedTools) denied=$2; shift 2 ;;
+    --permission-mode|--add-dir) shift 2 ;;
     --strict-mcp-config) shift ;;
     *) shift ;;
   esac
 done
 printf '%s\t%s\n' "$role" "$tools" >>"$FAKE_DIR/claude.log"
+printf '%s\n' "$denied" >"$FAKE_DIR/denied.$role"
 printf '%s\n' "$prompt" >"$FAKE_DIR/last-prompt.$role"
 printf 'GH_TOKEN=%s\nGITHUB_TOKEN=%s\n' "${GH_TOKEN:-unset}" "${GITHUB_TOKEN:-unset}" >"$FAKE_DIR/claude.env"
 
@@ -86,6 +88,14 @@ if [[ $role == dev ]]; then
         if [[ $mode == fix ]]; then echo "RESULT: PR_UPDATED https://github.com/acme/app/pull/x"
         else url=$(gh pr create --base main --title "Fake feature title" --body "Closes #$issue"); echo "RESULT: PR_OPENED $url"; fi
       fi ;;
+  esac
+elif [[ $role == qc ]]; then
+  pwd >"$FAKE_DIR/qc.cwd"; ls -A >"$FAKE_DIR/qc.files"; cp ENV.md "$FAKE_DIR/qc.env.md" 2>/dev/null || true
+  printf 'All criteria pass.\n' >"$outdir/review.md"
+  png "$outdir/evidence/01-screen-light.png"
+  case $behaviour in
+    fail) echo "RESULT: FAIL the button does nothing" ;;
+    *) echo "RESULT: PASS" ;;
   esac
 elif [[ $role == qa ]]; then
   cp .claude/agents/qa.md "$FAKE_DIR/qa-role-seen.md" 2>/dev/null || true

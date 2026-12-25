@@ -39,6 +39,9 @@ leading comment:
 - `.agents/config`: every command the Checks use must be in `AGENT_COMMANDS` (names only). Add deploy or security
   directories you found (`deploy/`, `infra/`, auth code, release scripts) to `AUTO_MERGE_DENY`, so a human always
   reviews them. Keep `TEST_FILE_REGEX` matching how this project names its tests.
+- `QA_MODE` in `.agents/config`: with `blackbox` (the default) QA never sees the code and the developer keeps
+  `qa-env/up.sh`, `down.sh` and `README.md`. Tell the user that the first issue creates them and that its pull request
+  is merged by a person. A project with nothing that can be run from outside (a library) needs `code`.
 - `.github/ISSUE_TEMPLATE/requirement.yml`: set the **Area** dropdown to this project's real areas.
 - `.github/PULL_REQUEST_TEMPLATE.md`: make the test plan match the Checks.
 
