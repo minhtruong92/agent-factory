@@ -1341,6 +1341,19 @@ t_session_prompt_in_a_copilot_sandbox_asks_for_the_co_author_line() {
   hasnt "only there" "$(cat "$(job PROMPT_FILE)")" "Co-authored-by"
 }
 
+# GitHub can hold the workflows of an agent's commit until a person approves them: CI has not run, it is not red.
+t_session_ci_waiting_for_approval_is_not_a_failure() {
+  new_env session-ci-approval 2
+  EXTRA_ENV=(FAKE_CI=action_required)
+  run_once next; dev_work; run_once finish 1 "RESULT: DONE added it"
+  run_once next
+  has "QA is told it did not run" "$(cat "$(job PROMPT_FILE)")" "not run"
+  qa_work; run_once finish 1 "RESULT: PASS"
+  eq "nothing is merged without CI" "$(merged)" 0
+  eq "your turn" "$(labels)" "points-2,qa-passed"
+  has "says what to do" "$(comments)" "approve the workflow runs"
+}
+
 t_session_big_issue_waits_for_a_human() {
   new_env session-big 5
   run_once next; dev_work; run_once finish 1 "RESULT: DONE added it"

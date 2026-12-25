@@ -191,6 +191,8 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
   of only telling the agent to ignore them.
 
 ## Known limits (read before relying on it)
+- **Workflows waiting for approval** (`action_required`) count as "CI has not run": QA judges by its own checks, and the
+  pull request is left in `qa-passed` for a person.
 - **Auto-merge needs a token that can read CI**: a fine-grained PAT with `Actions: read` (there is no `Checks`
   permission for fine-grained tokens, so the script reads the workflow runs of the head commit), plus
   `Pull requests: write`, `Contents: write` and `Issues: write`. Without it every PR stays `qa-passed` for you.
