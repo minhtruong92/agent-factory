@@ -143,9 +143,9 @@ The session coordinates and its sub-agents do the work; the runner still decides
 two calls:
 
 1. `run.sh next` picks the issue, counts the attempt, prepares the worktree and the prompt, and prints `ACTION=dev|qa`,
-   `ISSUE`, `DIR`, `ROLE_FILE` and `PROMPT_FILE`. It prints `ACTION=idle` when nothing waits, and `ACTION=busy` when
-   another session holds an issue (`in-progress` and changed in the last `STALE_AFTER` seconds, default 7200; an older
-   one is put back into the queue). An unfinished job is handed out again.
+   `AGENT`, `ISSUE`, `DIR`, `ROLE_FILE` and `PROMPT_FILE`. It prints `ACTION=idle` when nothing waits, and
+   `ACTION=busy` when other sessions hold what is left (see "Several sessions at once"). An unfinished job is handed
+   out again.
 2. `run.sh finish N` takes the sub-agent's `RESULT:` line (argument or stdin) and does what the loop does after an agent
    run. `run.sh abort N` gives a job back, uncounted, when no sub-agent could be started.
 
@@ -156,6 +156,30 @@ terminal loop.
 
 If a push is refused, the runner tries to push a throw-away `agent/push-probe-*` branch. When that is refused too (a
 cloud platform or token that does not allow `agent/*`), it does not count the attempt and stops with exit code 4.
+
+## Several sessions at once
+Start `/af:run` in as many cloud sessions as you like (or `run.sh` on several machines); start with two. Nobody has to
+split the issues.
+
+- **Claims.** Before anything is done to an issue, the run posts a claim comment and reads the comments back: the oldest
+  claim wins, the other run takes another issue. The comment is removed when the job ends.
+- **A run that dies** leaves its claim. It expires after `STALE_AFTER` (7200 seconds) and the issue goes back into the
+  queue. A session-mode job that takes longer than that can be taken over; the late one then publishes nothing.
+- **`busy`** means that what is left is being worked on by other runs.
+- **Dependencies.** A `ready` issue with `Depends on #N` or `Merge after #N` starts only when #N is closed.
+- **Conflicts.** A pull request that no longer merges goes back to the developer, who runs `git merge` on the base
+  branch; QA then tests again. That is checked before QA, after a PASS, and for pull requests waiting in `qa-passed`.
+  An attempt is not counted when the work had already passed QA. If branch protection wants branches up to date, the
+  runner updates the branch and QA tests it again.
+
+Rules and limits:
+- One run per clone. Cloud sessions each have their own.
+- Use the same GitHub account everywhere, or list every account in `ALLOWED_AUTHORS`: claims of others are ignored.
+- All runs draw from the same usage limit.
+- QA tests each pull request on its own. Two changes that merge cleanly can still break each other: keep CI running on
+  the base branch.
+- With black-box QA, get `qa-env/` merged first (run one issue alone), or parallel developers will each write it.
+- Sessions of af 1.3.0 or older do not claim: update the plugin everywhere before running several.
 
 ## Before every run: `run.sh doctor`
 `loop` and `once` run the same checks silently first and refuse to start (exit code 2) when one fails; `doctor` prints
@@ -247,8 +271,7 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
   silent/blocked agents, usage limit, attempt cap, config handling, QA touching non-test files, ...). That proves the
   runner's logic, not that a real model follows the role files. Try it first on one small, low-risk issue and
   read the log (`.agent-state/logs/`).
-- Sequential by design (one issue at a time) to keep usage and merge conflicts predictable. Issues that depend on each
-  other should say `Depends on #N` and be approved (`ready`) in order.
+- One run handles one issue at a time. To go faster, start several runs: see "Several sessions at once".
 - A crash (power loss) can leave `in-progress` on an issue: remove it and add `ready` or `needs-fix` back.
 
 ## In the cloud

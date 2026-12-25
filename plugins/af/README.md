@@ -78,6 +78,12 @@ earlier do not change): QA reads the diff and runs the checks itself. To switch 
 `QA_MODE=blackbox` and the commands QA needs, for example `QA_COMMANDS="curl node"`. What this gives up and how strong
 the separation is: [Black-box QA](docs/pipeline.md#black-box-qa-qa_modeblackbox).
 
+## Several sessions at once
+
+Run `/af:run` in several cloud sessions: each run claims an issue before it touches it, so no two work on the same one.
+Issues that say `Depends on #N` wait for #N, and a pull request that conflicts after another merge goes back to the
+developer. Details and limits: [Several sessions at once](docs/pipeline.md#several-sessions-at-once).
+
 ## Two ways to run
 
 | | `/af:run` in a session | `scripts/agents/run.sh` in a terminal or CI |

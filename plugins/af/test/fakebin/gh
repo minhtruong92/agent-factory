@@ -56,6 +56,11 @@ api() {
       echo '{"message":"GitHub GraphQL is not available from Claude Code sessions"}'; exit 1 ;;
     "POST labels") [[ -z ${FAKE_LABEL_EXISTS:-} ]] || { echo '{"message":"Validation Failed"}'; exit 1; } ;;
     "PATCH labels/"*) : ;;
+    "DELETE issues/comments/"*)
+      [[ -z ${FAKE_DELETE_FAIL:-} ]] || { echo '{"message":"Forbidden"}'; exit 1; }
+      upd --argjson id "${ep##*/}" 'del(.comments[] | select(.id == $id))' ;;
+    "PUT pulls/"*/update-branch)
+      n=${ep#pulls/}; n=${n%%/*}; echo "$n" >>"$FAKE_DIR/updated.log" ;;
     "PATCH issues/comments/"*)
       [[ -z ${FAKE_STATE_FAIL:-} ]] || { echo '{"message":"Server Error"}'; exit 1; }
       upd --argjson id "${ep##*/}" --arg b "${F[body]}" '(.comments[] | select(.id == $id) | .body) = $b' ;;
@@ -86,8 +91,15 @@ api() {
     "POST issues/"*/comments)
       n=${ep#issues/}; n=${n%%/*}
       [[ -z ${FAKE_STATE_FAIL:-} || ${F[body]} != '<!-- agent-pipeline state'* ]] || { echo '{"message":"Server Error"}'; exit 1; }
-      upd --argjson n "$n" --arg b "${F[body]}" --arg t "$(now)" '.comments += [{id: (.comments | length + 1), issue: $n, user: "alice", body: $b, created_at: $t}]'
-      ;;
+      add='.next_comment = ((.next_comment // 0) + 1) | .comments += [{id: .next_comment, issue: $n, user: "alice", body: $b, created_at: $t}]'
+      # another run that claims the same issue a moment before this one
+      if [[ -n ${FAKE_RIVAL_CLAIM:-} && ${F[body]} == '<!-- agent-pipeline claim -->'* && $n == "$FAKE_RIVAL_CLAIM" && ! -e $FAKE_DIR/rival-done ]]; then
+        : >"$FAKE_DIR/rival-done"
+        upd --argjson n "$n" --arg b '<!-- agent-pipeline claim -->' --arg t "$(now)" "$add"
+      fi
+      upd --argjson n "$n" --arg b "${F[body]}" --arg t "$(now)" "$add"
+      out "$(jq -c '{id: .next_comment}' "$S")" >"$FAKE_DIR/posted"
+      if [[ -n ${JQ_EXPR:-} ]]; then cat "$FAKE_DIR/posted"; fi ;;
     "POST pulls")
       [[ -z ${FAKE_PR_CREATE_FAIL:-} ]] || { echo '{"message":"Resource not accessible by personal access token"}'; exit 1; }
       local num; num=$(jq '.next_pr' "$S"); upd '.next_pr += 1'
@@ -114,7 +126,9 @@ api() {
     "GET pulls/"*/reviews)
       n=${ep#pulls/}; n=${n%%/*}
       out "$(jq -c --argjson n "$n" '[.reviews[] | select(.pr == $n) | {body, state, submitted_at, user: {login: .user}}]' "$S")" ;;
-    "GET pulls/"*) out "$(pr_json "${ep#pulls/}")" ;;
+    "GET pulls/"*)
+      n=${ep#pulls/}
+      out "$(pr_json "$n" | jq -c --arg st "$(cat "$FAKE_DIR/merge-state-$n" 2>/dev/null || echo clean)" '. + {mergeable: ($st != "dirty"), mergeable_state: $st}')" ;;
     "GET actions/runs")
       case ${FAKE_CI:-success} in
         error) exit 1 ;;

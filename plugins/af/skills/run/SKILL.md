@@ -28,7 +28,7 @@ itself.
 2. Repeat:
    1. Run `<runner> next`. It prints `ACTION=`:
       - `idle`: nothing is waiting. Leave the loop.
-      - `busy`: another session is working on an issue. Leave the loop and say so.
+      - `busy`: nothing is free; other sessions are working on what is left. Leave the loop and say so.
       - `dev` or `qa`: a job, with `AGENT`, `ISSUE`, `DIR`, `ROLE_FILE` and `PROMPT_FILE`.
    2. Start **one new sub-agent** for the job, with the agent type `af:` plus the `AGENT` value (`af:dev`, `af:qa` or `af:qc`)
       if your tool list has it and a general one otherwise. Its task, with the paths filled in: "Read ROLE_FILE and then PROMPT_FILE, and follow them.
@@ -47,6 +47,9 @@ itself.
       all, run `<runner> abort ISSUE` instead and stop: that does not count as an attempt.
 3. Report with `<runner> status`: what was merged, what waits in `qa-passed` for the user, and what is in
    `needs-human` and why.
+
+Other sessions may run at the same time; the runner gives each one different issues. Leave their worktrees and labels
+alone. One `/af:run` per clone: a cloud session has its own.
 
 Running it again is safe: it continues from the labels and counters on the issues. If it says another run is active,
 do not remove the lock unless no `run.sh` process is running.

@@ -1046,7 +1046,7 @@ t_copilot_is_called_with_a_narrow_allowlist() {
   new_env copilot-flags 5; queue dev ok; queue qa pass
   EXTRA_ENV=(COPILOT_ALLOW_ALL=true COPILOT_ASSISTED_APPROVAL=1); run_once
   local dev; dev=$(cat "$FAKE/copilot.flags")
-  eq "exact allow rules" "$(role_allow dev)" "read,write,shell(git status:*),shell(git diff:*),shell(git log:*),shell(git show:*),shell(git add:*),shell(git commit:*),shell(git branch:*),shell(ls:*),shell(cat:*),shell(go:*),shell(gofmt:*),shell(make:*),shell(npm:*)"
+  eq "exact allow rules" "$(role_allow dev)" "read,write,shell(git status:*),shell(git diff:*),shell(git log:*),shell(git show:*),shell(git add:*),shell(git commit:*),shell(git branch:*),shell(ls:*),shell(cat:*),shell(go:*),shell(gofmt:*),shell(make:*),shell(npm:*),shell(git merge:*)"
   has "exact deny rules" "$dev" "--deny-tool=shell(gh:*),shell(git push:*),shell(git fetch:*),shell(git pull:*),shell(git remote:*),shell(rm:*)"
   has "no built-in GitHub MCP server" "$dev" "--disable-builtin-mcps"
   has "no temp directory" "$dev" "--disallow-temp-dir"
@@ -1518,6 +1518,133 @@ t_blackbox_in_a_session() {
   run_once next; qa_work; run_once finish 1 "RESULT: FAIL it does nothing"
   eq "failed" "$(labels)" "needs-fix,points-2"
   eq "finish stops the app" "$(tail -1 "$E/env.log")" down
+}
+
+# ---- several runs at once -----------------------------------------------------------------------------------
+claims() { jq '[.comments[] | select(.body | startswith("<!-- agent-pipeline claim -->"))] | length' "$FAKE/state.json"; }
+# A second session on the same repository: its own clone, as a second cloud session has.
+second_clone() {
+  git clone -q "$ORIGIN" "$E/repo2"; FIRST=$REPO_DIR; SECOND=$E/repo2
+}
+add_claim() { # issue created_at
+  jq --argjson n "$1" --arg t "$2" '.next_comment = ((.next_comment // 0) + 1)
+    | .comments += [{id: .next_comment, issue: $n, user: "alice", body: "<!-- agent-pipeline claim -->", created_at: $t}]' \
+    "$FAKE/state.json" >"$FAKE/s" && mv "$FAKE/s" "$FAKE/state.json"
+}
+
+t_two_sessions_work_on_different_issues() {
+  new_env parallel-sessions 2; add_issue 2 ready points-2; second_clone
+  run_once next; eq "first: a job" "$(job ISSUE)" 1
+  local prompt1; prompt1=$(job PROMPT_FILE)
+  eq "claimed" "$(claims)" 1
+  REPO_DIR=$SECOND; run_once next
+  eq "second: the other issue" "$(job ISSUE)" 2
+  eq "both claimed" "$(claims)" 2
+  dev_work; run_once finish 2 "RESULT: DONE second"
+  eq "second done" "$(labels 2)" "in-review,points-2"
+  eq "its claim is gone" "$(claims)" 1
+  run_once next
+  eq "it goes on with its own QA" "$(job ACTION) $(job ISSUE)" "qa 2"
+  qa_work; run_once finish 2 "RESULT: PASS"
+  run_once next
+  eq "nothing free while the first still works" "$(job ACTION)" busy
+  REPO_DIR=$FIRST; run_once next
+  eq "the first still has its job" "$(job PROMPT_FILE)" "$prompt1"
+  dev_work; run_once finish 1 "RESULT: DONE first"
+  eq "first done" "$(labels 1)" "in-review,points-2"
+  eq "no claim left" "$(claims)" 0
+}
+
+t_a_claim_made_at_the_same_moment_wins_if_it_is_older() {
+  new_env claim-race 2; add_issue 2 ready points-2
+  EXTRA_ENV=(FAKE_RIVAL_CLAIM=1)
+  run_once next
+  eq "takes the next issue instead" "$(job ISSUE)" 2
+  eq "labels of the other one untouched" "$(labels 1)" "points-2,ready"
+  eq "its own losing claim is removed" "$(claims)" 2
+}
+
+t_a_claim_left_behind_expires() {
+  new_env claim-stale 2; add_claim 1 2020-01-01T00:00:00Z
+  queue dev ok; run_once
+  eq "worked on" "$(labels)" "in-review,points-2"
+  eq "old and own claim are gone" "$(claims)" 0
+}
+
+t_a_session_that_lost_its_claim_publishes_nothing() {
+  new_env claim-lost 2
+  run_once next; dev_work
+  # hours later: the claim expired and another run took the issue
+  set_state '(.comments[] | select(.body | startswith("<!-- agent-pipeline claim -->")) | .created_at) = "2020-01-01T00:00:00Z"'
+  add_claim 1 "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  run_once finish 1 "RESULT: DONE late"
+  eq "exit code" "$RC" 0
+  eq "no pull request" "$(prs)" 0
+  eq "the other run's claim stays" "$(claims)" 1
+  has "says so" "$OUTPUT" "nothing is published"
+}
+
+t_claim_is_released_where_deleting_is_refused() {
+  new_env claim-no-delete 2; queue dev ok; EXTRA_ENV=(FAKE_DELETE_FAIL=1)
+  run_once
+  eq "worked on" "$(labels)" "in-review,points-2"
+  eq "claim edited away" "$(claims)" 0
+}
+
+t_an_issue_waits_for_the_one_it_depends_on() {
+  new_env depends 2
+  set_state '.issues[0].body = "Do it.\n\n### Dependencies\n\nDepends on #2"'
+  add_issue 2 ready points-2
+  run_once next; eq "the dependency first" "$(job ISSUE)" 2
+  second_clone; REPO_DIR=$SECOND; run_once next
+  eq "the dependent one is not started" "$(job ACTION)" busy
+  set_state '(.issues[] | select(.number == 2)) |= (.state = "closed" | .labels = [])'
+  run_once next; eq "started once it is closed" "$(job ISSUE)" 1
+}
+
+t_conflicting_pr_goes_to_dev_before_qa() {
+  new_env conflict-before-qa 2; queue dev ok; run_once
+  echo dirty >"$FAKE/merge-state-100"
+  run_once
+  eq "no QA agent" "$(agent_runs)" 1
+  eq "back to dev" "$(labels)" "needs-fix,points-2"
+  has "review says what to do" "$(jq -r '.reviews[].body' "$FAKE/state.json")" "git merge origin/main"
+}
+
+t_conflict_after_a_pass_costs_no_attempt() {
+  new_env conflict-after-pass 5; queue dev ok; queue qa pass; run_once; run_once
+  eq "waits for a person" "$(labels)" "points-5,qa-passed"
+  echo dirty >"$FAKE/merge-state-100"
+  run_once sync
+  eq "back to dev" "$(labels)" "needs-fix,points-5"
+  eq "dev attempt given back" "$(count dev)" 0
+  eq "QA attempt given back" "$(count qa)" 0
+  eq "no claim left" "$(claims)" 0
+  run_once
+  has "dev may merge" "$(role_allow dev)" "$(rule 'git merge')"
+  has "gets the conflict as feedback" "$(cat "$FAKE/last-feedback.md")" "Merge conflict"
+}
+
+t_branch_that_must_be_up_to_date_is_updated() {
+  new_env behind 2; queue dev ok; queue qa pass; run_once
+  echo behind >"$FAKE/merge-state-100"; EXTRA_ENV=(FAKE_MERGE_FAIL=1)
+  run_once
+  eq "stays in review" "$(labels)" "in-review,points-2"
+  eq "branch updated" "$(cat "$FAKE/updated.log")" 100
+  eq "QA attempt given back" "$(count qa)" 0
+}
+
+t_screenshots_are_published_when_another_run_pushed_first() {
+  new_env evidence-race 5; queue dev ok; queue qa pass; run_once
+  # the first push of screenshots is refused, as when somebody else pushed in between
+  cat >"$E/origin.git/hooks/pre-receive" <<HOOK
+#!/bin/sh
+if grep -q refs/heads/agent-evidence && [ ! -e "$E/refused-once" ]; then : >"$E/refused-once"; exit 1; fi
+exit 0
+HOOK
+  run_once
+  check "refused once" test -e "$E/refused-once"
+  has "published on the retry" "$(evidence_files)" "01-screen-light.png"
 }
 
 for TEST_CLI in $CLIS; do

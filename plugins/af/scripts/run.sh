@@ -18,6 +18,9 @@
 # only: cloud sessions refuse GraphQL, so `gh pr` / `gh issue` do not work there. Attempt counters live in a comment on
 # the issue, so they survive a cloud machine that is thrown away. .agent-state/ only holds logs and outputs.
 #
+# Several runs (cloud sessions, machines) may work at once: each issue is claimed with a comment before anything is
+# done to it, so two runs never work on the same one.
+#
 # The script owns everything that touches GitHub: labels, pushing, opening the PR, posting the QA review,
 # merging. Agents only read the issue text the runner prepared, change files, commit locally, write their
 # report files into an output directory and end with one `RESULT:` line. They have no `gh` and cannot push.
@@ -128,8 +131,8 @@ LOG_DIR=$STATE_DIR/logs
 # Session mode: the job handed to the session's sub-agent is kept here between `next` and `finish`.
 SESSION=0
 JOB_FILE=$STATE_DIR/job
-JOB_VARS="J_ROLE J_N J_MODE J_FROM J_TRIES J_DIR J_OUT J_START J_PR J_REMOTE J_AGENT J_SRC J_ENV"
-STALE_AFTER=${STALE_AFTER:-7200}   # seconds after which an in-progress issue counts as left behind
+JOB_VARS="J_ROLE J_N J_MODE J_FROM J_TRIES J_DIR J_OUT J_START J_PR J_REMOTE J_AGENT J_SRC J_ENV J_CLAIM"
+STALE_AFTER=${STALE_AFTER:-7200}   # seconds after which a claim on an issue, and its in-progress label, count as left behind
 # One lock per clone, not per checkout: the Copilot app, for one, gives every session its own worktree.
 LOCK=$(cd "$ROOT" && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd) || LOCK=$STATE_DIR
 LOCK=$LOCK/agent-pipeline.lock
@@ -168,6 +171,7 @@ QA_TOOLS="$TOOLS$(cmds_to_tools "$QA_COMMANDS")"
 QC_TOOLS="Read,Edit,Write,Glob,Grep,Bash(ls:*),Bash(cat:*)$(cmds_to_tools "$QA_COMMANDS")"
 DEV_TOOLS=$TOOLS
 if [[ $QA_MODE == blackbox ]]; then DEV_TOOLS+=",Bash(bash qa-env/up.sh:*),Bash(bash qa-env/down.sh:*)"; fi
+DEV_TOOLS+=",Bash(git merge:*)"   # to resolve a conflict with the base branch; the runner has fetched it
 DENY="Bash(gh:*),Bash(git push:*),Bash(git fetch:*),Bash(git pull:*),Bash(git remote:*),Bash(rm:*)"
 # The rules above are written in Claude Code's syntax; Copilot CLI gets the same rules translated.
 copilot_rules() { # "Read,Edit,Bash(git status:*)" -> "read,write,shell(git status:*)"
@@ -246,14 +250,97 @@ unbump() { add_attempt "$1" "$2" -1; }
 # Without the counter an issue could be retried for ever, so the run stops instead.
 no_counter() { log "#$1: the attempt counter could not be read or written on GitHub, stopping"; exit 1; }
 
-# Open issues (not PRs) with a label, oldest first, whose author we trust and that are not parked.
-next() {
+# Open issues (not PRs) with a label that no run is working on, oldest first, whose author we trust and that are not parked.
+candidates() { # label
   local num author
   while IFS=$'\t' read -r num author; do
-    if is_allowed "$author"; then echo "$num"; return 0; fi
-    log "skip #$num: author '$author' is not in ALLOWED_AUTHORS"
+    if is_allowed "$author"; then echo "$num"
+    else log "skip #$num: author '$author' is not in ALLOWED_AUTHORS"; fi
   done < <(gh api --paginate "repos/$REPO/issues?state=open&labels=$1&sort=created&direction=asc&per_page=100" \
-      --jq '.[] | select(.pull_request == null) | select([.labels[].name] | index("needs-human") | not) | "\(.number)\t\(.user.login)"')
+      --jq '.[] | select(.pull_request == null) | select([.labels[].name] | index("needs-human") or index("in-progress") | not) | "\(.number)\t\(.user.login)"')
+}
+
+# ---- several runs at once: a comment on the issue says which one has it -------------------------------------------
+# GitHub puts comments in one order, so of two runs that claim at the same time the one with the older comment wins.
+# A label cannot do this: adding it twice succeeds twice.
+CLAIM_MARK='<!-- agent-pipeline claim -->'
+CLAIM_ISSUE=""; CLAIM_ID=""
+claim_list() { # issue -> "id age_in_seconds" of the claims of trusted logins, oldest first
+  local allow
+  allow=$({ printf '%s\n' $ALLOWED_AUTHORS "$ME"; } | jq -R 'select(length > 0) | ascii_downcase' | jq -sc .) || return 1
+  gh api --paginate "repos/$REPO/issues/$1/comments?per_page=100" | jq -rs --argjson allow "$allow" --arg mark "$CLAIM_MARK" '
+    (add // []) | map(select((.user.login | ascii_downcase) as $u | $allow | index($u))
+      | select((.body // "") | startswith($mark))) | sort_by(.id) | .[] | "\(.id) \(now - (.created_at | fromdate) | floor)"'
+}
+claim_failed() { log "#$1: the claim comment could not be read or written on GitHub, stopping"; exit 1; }
+# A platform that refuses to delete a comment may still allow editing it.
+claim_remove() { # comment id
+  gh api -X DELETE "repos/$REPO/issues/comments/$1" >/dev/null 2>&1 \
+    || gh api -X PATCH "repos/$REPO/issues/comments/$1" -f body="(released)"$'\n\n<!-- agent-pipeline -->' >/dev/null 2>&1 \
+    || log "could not remove claim comment $1: it expires by itself"
+}
+claim() { # issue -> 0 it is this run's now, 1 another run has it
+  local n=$1 list mine id age winner=""
+  list=$(claim_list "$n") || claim_failed "$n"
+  while read -r id age; do
+    if [[ -n $id ]] && (( age < STALE_AFTER )); then return 1; fi
+  done <<<"$list"
+  if [[ $DRY_RUN == 1 ]]; then return 0; fi
+  mine=$(gh api -X POST "repos/$REPO/issues/$n/comments" --jq .id \
+    -f body="$CLAIM_MARK"$'\n'"🔒 A pipeline run is working on this issue. This comment is removed when it is done."$'\n\n<!-- agent-pipeline -->') \
+    || claim_failed "$n"
+  list=$(claim_list "$n") || { claim_remove "$mine"; claim_failed "$n"; }
+  while read -r id age; do
+    [[ -n $id ]] || continue
+    if (( age < STALE_AFTER )); then winner=${winner:-$id}; else claim_remove "$id"; fi
+  done <<<"$list"
+  if [[ $winner != "$mine" ]]; then claim_remove "$mine"; return 1; fi
+  CLAIM_ISSUE=$n; CLAIM_ID=$mine
+}
+release_claim() {
+  if [[ -n $CLAIM_ID ]]; then claim_remove "$CLAIM_ID"; fi
+  CLAIM_ISSUE=""; CLAIM_ID=""
+}
+# False when another run took the issue over, which it may once a claim is older than STALE_AFTER.
+owns_claim() {
+  local list id age first="" mine=0
+  [[ -n $CLAIM_ID ]] || return 0   # a dry run, or a job handed out by an older version
+  list=$(claim_list "$CLAIM_ISSUE") || { CLAIM_ID=""; claim_failed "$CLAIM_ISSUE"; }   # keep the claim for a retry
+  while read -r id age; do
+    [[ -n $id ]] || continue
+    if [[ $id == "$CLAIM_ID" ]]; then mine=1; fi
+    if (( age < STALE_AFTER )); then first=${first:-$id}; fi
+  done <<<"$list"
+  (( mine )) && [[ -z $first || $first == "$CLAIM_ID" ]]
+}
+
+still_has() { # issue label -> it is still open, has the label and nobody is on it
+  local line
+  line=$(gh api "repos/$REPO/issues/$1" --jq '"\(.state) ,\([.labels[].name] | join(",")),"') || return 1
+  [[ $line == "open "*",$2,"* && $line != *,needs-human,* && $line != *,in-progress,* ]]
+}
+# "Depends on #12" or "Merge after #12" in the issue: it starts only when those issues are closed.
+waits_for_another() { # issue
+  local body dep state
+  body=$(gh api "repos/$REPO/issues/$1" --jq '.body // ""') || return 0
+  for dep in $(grep -ioE '(depends on|merge after):?[[:space:]]+#[0-9]+([ ,]+(and[[:space:]]+)?#[0-9]+)*' <<<"$body" | grep -oE '[0-9]+' | sort -un); do
+    [[ $dep != "$1" ]] || continue
+    state=$(gh api "repos/$REPO/issues/$dep" --jq .state 2>/dev/null) || state=unknown
+    if [[ $state != closed ]]; then log "#$1: waits for #$dep"; return 0; fi
+  done
+  return 1
+}
+# Claims the oldest free issue with a label. Sets PICKED; SKIPPED_BUSY when another run has one.
+PICKED=""; SKIPPED_BUSY=0
+take() { # label
+  local n
+  for n in $(candidates "$1"); do
+    if [[ $1 == ready ]] && waits_for_another "$n"; then continue; fi
+    if ! claim "$n"; then SKIPPED_BUSY=1; log "#$n: another run has it"; continue; fi
+    # it may have moved on between the listing and the claim
+    if still_has "$n" "$1"; then PICKED=$n; return 0; fi
+    release_claim
+  done
   return 1
 }
 
@@ -299,7 +386,14 @@ sync_merged() {
         --jq '(.[0] // empty) | [.number, .state, (.merged_at // "-")] | @tsv' 2>/dev/null || true)
       [[ -n $line ]] || continue
       IFS=$'\t' read -r pr state merged <<<"$line"
-      [[ $state == closed ]] || continue
+      if [[ $state != closed ]]; then
+        # waiting for a person, and another pull request was merged into its way
+        if [[ $l == qa-passed && $(pr_merge_state "$pr") == dirty ]] && claim "$n"; then
+          if still_has "$n" qa-passed; then send_back_conflict "$n" "$pr" qa-passed 1; fi
+          release_claim
+        fi
+        continue
+      fi
       if [[ $merged != - ]]; then
         for x in qa-passed in-review needs-fix in-progress; do del_label "$n" "$x"; done
         run gh api -X PATCH "repos/$REPO/issues/$n" -f state=closed -f state_reason=completed >/dev/null
@@ -331,6 +425,24 @@ escalate() { # issue, label to drop, reason
 
 After you have sorted it out: remove \`needs-human\`, put the right state label back, and run \`$RUN_CMD reset $1\`."
   log "#$1: needs-human ($3)"
+}
+
+# Work of several runs meets in the base branch: a pull request can stop merging cleanly after another one is merged.
+pr_merge_state() { # pr -> dirty (conflicts) | behind (branch protection wants it up to date) | other or empty (not known yet)
+  gh api "repos/$REPO/pulls/$1" --jq 'if .mergeable == false then "dirty" else (.mergeable_state // "") end' 2>/dev/null || true
+}
+# refund=1 when the work had passed QA: the conflict is not the developer's failure and costs no attempt.
+send_back_conflict() { # issue pr label_to_drop refund
+  local body
+  body="## Merge conflict"$'\n\n'"1. The branch conflicts with \`$BASE_BRANCH\`. Run \`git merge origin/$BASE_BRANCH\`, resolve the conflicts so that both changes keep working, run the checks and commit."$'\n\n'"**Verdict: FAIL**"$'\n\n<!-- agent-pipeline -->'
+  run gh api -X POST "repos/$REPO/pulls/$2/reviews" -f event=COMMENT -f body="$body" >/dev/null || log "#$1: could not post the review on PR #$2"
+  del_label "$1" "$3"; add_label "$1" needs-fix
+  comment "$1" "🔀 PR #$2 conflicts with \`$BASE_BRANCH\`. The dev agent will resolve it, then QA tests it again."
+  if [[ $4 == 1 && $DRY_RUN != 1 ]]; then
+    unbump "$1" dev || log "#$1: could not give the dev attempt back"
+    unbump "$1" qa || log "#$1: could not give the QA attempt back"
+  fi
+  log "#$1: PR #$2 conflicts with $BASE_BRANCH, needs-fix"
 }
 
 # Fetches one branch and updates origin/<branch>. A clone that follows only the default branch (usual in the cloud)
@@ -651,6 +763,7 @@ on_exit() {
     log "#$RESTORE_ISSUE: interrupted, putting label '$RESTORE_LABEL' back"
     del_label "$RESTORE_ISSUE" in-progress; add_label "$RESTORE_ISSUE" "$RESTORE_LABEL"
   fi
+  release_claim
   rmdir "$LOCK" 2>/dev/null || true
 }
 
@@ -737,6 +850,7 @@ dev_end() {
 dev_step() { # issue mode(new|fix)
   dev_begin "$1" "$2" || return 0
   run_role dev "$J_N" "$J_DIR" "$J_PROMPT" "$J_OUT"
+  if ! owns_claim; then drop_lost_job; return 0; fi
   dev_end
 }
 
@@ -756,7 +870,7 @@ detect_chrome() { # prints a Chrome/Chromium binary, or nothing
 # Publishes the QA screenshots: PNGs go to the orphan branch $EVIDENCE_BRANCH (never into the PR) and one issue
 # comment embeds them, so a human reviewing later sees what the QA agent saw. Never fails the pipeline.
 publish_evidence() { # issue evidence_dir pr verdict
-  local n=$1 src=$2 pr=$3 verdict=$4 f base size run wt="$STATE_DIR/evidence-wt" body=""
+  local n=$1 src=$2 pr=$3 verdict=$4 f base size run try wt="$STATE_DIR/evidence-wt" body=""
   local -a files=()
   for f in "$src"/*.png; do
     [[ -f $f ]] || continue
@@ -772,24 +886,29 @@ publish_evidence() { # issue evidence_dir pr verdict
   run=$(basename "$(dirname "$src")")
   (
     # no `set -e` here: it is ignored inside a subshell that is the left side of `||`, so every step checks itself
-    git worktree remove --force "$wt" >/dev/null 2>&1 || true
-    git worktree prune
-    if git ls-remote --exit-code --heads origin "$EVIDENCE_BRANCH" >/dev/null 2>&1; then
-      fetch_branch "$EVIDENCE_BRANCH" || exit 1
-      git worktree add -q -f -B "$EVIDENCE_BRANCH" "$wt" "origin/$EVIDENCE_BRANCH" || exit 1
-    else
-      git worktree add -q -f --detach "$wt" HEAD || exit 1
-      git -C "$wt" checkout -q --orphan "$EVIDENCE_BRANCH" || exit 1
-      git -C "$wt" rm -rq --cached . >/dev/null 2>&1 || true
-      find "$wt" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + || exit 1
-    fi
-    mkdir -p "$wt/issue-$n/$run" || exit 1
-    cp "${files[@]}" "$wt/issue-$n/$run/" || exit 1
-    git -C "$wt" add "issue-$n/$run" || exit 1
-    if ! git -C "$wt" diff --cached --quiet; then
+    # another run may push to the branch in between: then start again from what it pushed
+    for try in 1 2 3 4 5; do
+      git worktree remove --force "$wt" >/dev/null 2>&1 || true
+      git worktree prune
+      if git ls-remote --exit-code --heads origin "$EVIDENCE_BRANCH" >/dev/null 2>&1; then
+        fetch_branch "$EVIDENCE_BRANCH" || exit 1
+        git worktree add -q -f -B "$EVIDENCE_BRANCH" "$wt" "origin/$EVIDENCE_BRANCH" || exit 1
+      else
+        git branch -q -D "$EVIDENCE_BRANCH" >/dev/null 2>&1 || true   # left over from a push that did not arrive
+        git worktree add -q -f --detach "$wt" HEAD || exit 1
+        git -C "$wt" checkout -q --orphan "$EVIDENCE_BRANCH" || exit 1
+        git -C "$wt" rm -rq --cached . >/dev/null 2>&1 || true
+        find "$wt" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + || exit 1
+      fi
+      mkdir -p "$wt/issue-$n/$run" || exit 1
+      cp "${files[@]}" "$wt/issue-$n/$run/" || exit 1
+      git -C "$wt" add "issue-$n/$run" || exit 1
+      if git -C "$wt" diff --cached --quiet; then exit 0; fi
       git -C "$wt" commit -q -m "QA evidence for issue #$n (PR #$pr, verdict ${verdict%% *})" || exit 1
-      git -C "$wt" push -q origin "$EVIDENCE_BRANCH" || exit 1
-    fi
+      if git -C "$wt" push -q origin "$EVIDENCE_BRANCH"; then exit 0; fi
+      sleep $((RANDOM % 3 + 1))
+    done
+    exit 1
   ) >&2 || { log "#$n: could not publish screenshots to branch $EVIDENCE_BRANCH"
              git worktree remove --force "$wt" >/dev/null 2>&1 || true
              comment "$n" "⚠️ QA took ${#files[@]} screenshot(s) but they could not be published; they are on the machine running the pipeline in \`${src#"$ROOT"/}\`."
@@ -882,6 +1001,7 @@ qa_begin() { # issue
   if (( tries >= MAX_ATTEMPTS )); then escalate "$n" in-review "the QA agent already ran $tries times without a verdict"; return 1; fi
   pr=$(open_pr_number "$n")
   if [[ -z $pr ]]; then escalate "$n" in-review "no open pull request for branch agent/issue-$n"; return 1; fi
+  if [[ $(pr_merge_state "$pr") == dirty ]]; then send_back_conflict "$n" "$pr" in-review 0; return 1; fi
   log "#$n: qa on PR #$pr, run $((tries+1))/$MAX_ATTEMPTS"
   bump "$n" qa || no_counter "$n"
   if ! dir=$(prep_worktree "$n"); then
@@ -968,13 +1088,7 @@ qa_end() {
   if (( rc == 2 )); then escalate "$n" in-review "$QA_WHY"; return; fi
   if (( rc == 1 )); then comment "$n" "⚠️ QA run $((tries+1))/$MAX_ATTEMPTS has no usable verdict: $QA_WHY."; return; fi
   case $ROLE_RESULT in
-    PASS*)    del_label "$n" in-review
-              if try_auto_merge "$n" "$pr"; then
-                comment "$n" "✅ QA passed PR #$pr and it was **merged automatically** ($(issue_points "$n") points, CI green on the exact commit QA reviewed). The QA review is on the PR; screenshots, if any, are above."
-              else
-                add_label "$n" qa-passed
-                comment "$n" "✅ QA passed PR #$pr. **Your turn**: review and merge. Not merged automatically because ${AUTOMERGE_WHY:-of an unknown reason}."
-              fi ;;
+    PASS*)    after_pass "$n" "$pr" ;;
     FAIL*)    del_label "$n" in-review; add_label "$n" needs-fix
               comment "$n" "❌ QA failed PR #$pr: ${ROLE_RESULT#FAIL }. Details are in the PR review. The dev agent will pick it up." ;;
     BLOCKED*) del_label "$n" in-review; add_label "$n" needs-human
@@ -985,9 +1099,41 @@ qa_end() {
   esac
 }
 
+after_pass() { # issue pr
+  local n=$1 pr=$2
+  if [[ $(pr_merge_state "$pr") == dirty ]]; then send_back_conflict "$n" "$pr" in-review 1; return 0; fi
+  if try_auto_merge "$n" "$pr"; then
+    del_label "$n" in-review
+    comment "$n" "✅ QA passed PR #$pr and it was **merged automatically** ($(issue_points "$n") points, CI green on the exact commit QA reviewed). The QA review is on the PR; screenshots, if any, are above."
+    return 0
+  fi
+  # GitHub refused the merge: something else was merged in the meantime
+  if [[ $AUTOMERGE_WHY == *refused* ]]; then
+    case $(pr_merge_state "$pr") in
+      dirty)  send_back_conflict "$n" "$pr" in-review 1; return 0 ;;
+      behind) if gh api -X PUT "repos/$REPO/pulls/$pr/update-branch" >/dev/null 2>&1; then
+                unbump "$n" qa || log "#$n: could not give the QA attempt back"
+                comment "$n" "🔄 QA passed PR #$pr, but branch protection wants it up to date with \`$BASE_BRANCH\`. The branch was updated; QA tests it again."
+                return 0
+              fi ;;
+    esac
+  fi
+  del_label "$n" in-review; add_label "$n" qa-passed
+  comment "$n" "✅ QA passed PR #$pr. **Your turn**: review and merge. Not merged automatically because ${AUTOMERGE_WHY:-of an unknown reason}."
+}
+
+# Another run took the issue over while the agent of this one worked: publish nothing, leave its labels alone.
+drop_lost_job() {
+  log "#$J_N: another run took this issue over (the claim was older than ${STALE_AFTER}s), nothing is published"
+  qc_cleanup; drop_worktree "$J_N"
+  RESTORE_ISSUE=""
+  release_claim   # this run's own, expired one
+}
+
 qa_step() { # issue
   qa_begin "$1" || return 0
   run_role "$J_AGENT" "$J_N" "$J_DIR" "$J_PROMPT" "$J_OUT"
+  if ! owns_claim; then drop_lost_job; return 0; fi
   qa_end
 }
 
@@ -997,7 +1143,7 @@ remote_branch() { git ls-remote origin "refs/heads/agent/issue-$1" 2>/dev/null |
 save_job() { local v; for v in $JOB_VARS; do printf '%s=%q\n' "$v" "${!v}"; done >"$JOB_FILE"; }
 load_job() {
   [[ -f $JOB_FILE ]] || return 1
-  J_AGENT=""; J_SRC=""; J_ENV=""
+  J_AGENT=""; J_SRC=""; J_ENV=""; J_CLAIM=""
   . "$JOB_FILE"
   J_AGENT=${J_AGENT:-$J_ROLE}; J_SRC=${J_SRC:-$J_DIR}   # a job handed out by an older version
 }
@@ -1005,58 +1151,76 @@ print_job() {
   printf 'ACTION=%s\nAGENT=%s\nISSUE=%s\nDIR=%s\nROLE_FILE=%s\nPROMPT_FILE=%s\n' "$J_ROLE" "$J_AGENT" "$J_N" "$J_DIR" "$ROLES_DIR/$J_AGENT.md" "$J_OUT/prompt.md"
 }
 
-# An issue labelled in-progress belongs to a session that is working on it, on this or another machine. One that has
-# not changed for STALE_AFTER seconds was left behind by a session that stopped, and goes back into the queue.
-someone_working() {
+# An issue labelled in-progress belongs to a run that is working on it, on this or another machine. One that has not
+# changed for STALE_AFTER seconds was left behind by a run that stopped, and goes back into the queue.
+requeue_stale() { # sets SKIPPED_BUSY when another run is working
   local n age labels
   while IFS=$'\t' read -r n age labels; do
     [[ -n ${n:-} ]] || continue
-    if (( age < STALE_AFTER )); then log "#$n is being worked on (changed ${age}s ago)"; return 0; fi
+    # a recent change, or a claim that has not expired: somebody is on it
+    if (( age < STALE_AFTER )) || ! claim "$n"; then SKIPPED_BUSY=1; log "#$n is being worked on"; continue; fi
     log "#$n: in-progress for ${age}s with nobody finishing it, back into the queue"
     if [[ ,$labels, != *,in-review,* ]]; then
       if [[ -n $(open_pr_number "$n") ]]; then add_label "$n" needs-fix; else add_label "$n" ready; fi
     fi
     del_label "$n" in-progress
+    release_claim
   done < <(gh api --paginate "repos/$REPO/issues?state=open&labels=in-progress&per_page=100" --jq \
     '.[] | select(.pull_request == null) | select([.labels[].name] | index("needs-human") | not)
      | "\(.number)\t\(now - ((.updated_at // "1970-01-01T00:00:00Z") | fromdate) | floor)\t\([.labels[].name] | join(","))"')
-  return 1
+  return 0
+}
+
+# The job this clone has not finished yet. Claims it afresh, so that a session that comes back late keeps it unless
+# another run has taken it in the meantime.
+resume_claim() {
+  CLAIM_ISSUE=$J_N; CLAIM_ID=$J_CLAIM
+  owns_claim || return 1
+  release_claim
+  claim "$J_N" || return 1
+  J_CLAIM=$CLAIM_ID; save_job
 }
 
 # Hands out the next job (ACTION=dev|qa), or ACTION=idle / ACTION=busy.
 session_next() {
-  local n tried=0
+  local tried=0
   if load_job; then
-    if [[ -d $J_DIR && -d $J_SRC ]]; then
+    if [[ ! -d $J_DIR || ! -d $J_SRC ]]; then log "#$J_N: the folders of the unfinished $J_ROLE job are gone"
+    elif ! resume_claim; then drop_lost_job >&2
+    else
       # the machine may have restarted since: start the app again
       if [[ $J_ENV != 1 ]] || env_up "$J_N" "$J_SRC" "$J_DIR" >&2; then
+        CLAIM_ID=""   # stays on the issue while the sub-agent works
         log "#$J_N: the $J_ROLE job was not finished yet, handing it out again"; print_job; return 0; fi
       qc_no_env "$J_N" "$J_PR" "$J_DIR" >&2; del_label "$J_N" in-progress
+      release_claim
     fi
     rm -f "$JOB_FILE"
   fi
-  if someone_working; then echo "ACTION=busy"; return 0; fi
+  requeue_stale >&2
   sync_merged >&2
   while (( tried++ < 50 )); do
-    if   n=$(next needs-fix); then dev_begin "$n" fix >&2 || continue
-    elif n=$(next in-review); then qa_begin "$n" >&2 || continue
-    elif n=$(next ready);     then dev_begin "$n" new >&2 || continue
+    if   take needs-fix; then dev_begin "$PICKED" fix >&2 || { release_claim; continue; }
+    elif take in-review; then qa_begin "$PICKED" >&2 || { release_claim; continue; }
+    elif take ready;     then dev_begin "$PICKED" new >&2 || { release_claim; continue; }
     else break; fi
     J_REMOTE=$(remote_branch "$J_N")
     ROLE_RESULT=""; ROLE_LIMITED=0; ROLE_LOG=""
     if ! branch_guard "$J_AGENT" "$J_N" "$J_SRC"; then
       if [[ $J_ROLE == dev ]]; then dev_end >&2; else qa_end >&2; fi
+      release_claim
       continue
     fi
-    # QA keeps in-review; in-progress on top tells other sessions that the issue is taken
+    # QA keeps in-review; in-progress on top shows that the issue is taken
     if [[ $J_ROLE == qa ]]; then run gh api -X POST "repos/$REPO/issues/$J_N/labels" -f "labels[]=in-progress" >/dev/null; fi
     printf '%s\n' "$J_PROMPT" >"$J_OUT/prompt.md"
+    J_CLAIM=$CLAIM_ID
     save_job
-    RESTORE_ISSUE=""; HOLD_ENV=0   # the app keeps running for the sub-agent, until \`finish\` or \`abort\`
+    RESTORE_ISSUE=""; HOLD_ENV=0; CLAIM_ID=""   # the claim and the app stay until \`finish\` or \`abort\`
     print_job
     return 0
   done
-  echo "ACTION=idle"
+  if (( SKIPPED_BUSY )); then echo "ACTION=busy"; else echo "ACTION=idle"; fi
 }
 
 session_job_for() { # issue
@@ -1067,6 +1231,8 @@ session_job_for() { # issue
 session_finish() { # issue result-text
   local line
   session_job_for "$1" || return 1
+  CLAIM_ISSUE=$J_N; CLAIM_ID=$J_CLAIM
+  if ! owns_claim; then drop_lost_job; rm -f "$JOB_FILE"; return 0; fi
   line=$(grep -E '^RESULT: ' <<<"$2" | tail -1 || true)
   ROLE_RESULT=${line:-$2}; ROLE_RESULT=${ROLE_RESULT#RESULT: }; ROLE_LIMITED=0; ROLE_LOG=""
   if [[ $J_ROLE == qa ]]; then del_label "$J_N" in-progress; fi
@@ -1084,6 +1250,8 @@ session_finish() { # issue result-text
 # The sub-agent could not be started at all: nothing is charged.
 session_abort() { # issue
   session_job_for "$1" || return 1
+  CLAIM_ISSUE=$J_N; CLAIM_ID=$J_CLAIM
+  if ! owns_claim; then drop_lost_job; rm -f "$JOB_FILE"; return 0; fi
   unbump "$J_N" "$J_ROLE" || log "#$J_N: could not give the attempt back"
   del_label "$J_N" in-progress
   if [[ $J_ROLE == dev ]]; then add_label "$J_N" "$J_FROM"; fi
@@ -1169,7 +1337,7 @@ preflight() {
   pf_ok "trusted issue authors: $ALLOWED_AUTHORS"
   if [[ -d $LOCK ]]; then pf_warn "$LOCK exists: another run.sh is active, or one crashed (then remove it)"; fi
   inprog=$(gh api "repos/$REPO/issues?state=open&labels=in-progress&per_page=100" --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")' 2>/dev/null) || inprog=""
-  if [[ -n $inprog ]]; then pf_warn "issues labelled in-progress: $inprog. Fine if a run is active; after a crash, swap the label back to ready or needs-fix"; fi
+  if [[ -n $inprog ]]; then pf_warn "issues labelled in-progress: $inprog. Fine while runs are active; one left behind by a crash goes back into the queue after ${STALE_AFTER}s"; fi
   return "$PF_FAIL"
 }
 
@@ -1231,11 +1399,11 @@ Finish with one line: RESULT: DONE followed by what worked and what was refused.
 }
 
 pick_and_run() { # returns 1 when there is nothing to do
-  local n
-  if   n=$(next needs-fix);  then dev_step "$n" fix
-  elif n=$(next in-review);  then qa_step "$n"
-  elif n=$(next ready);      then dev_step "$n" new
+  if   take needs-fix;  then dev_step "$PICKED" fix
+  elif take in-review;  then qa_step "$PICKED"
+  elif take ready;      then dev_step "$PICKED" new
   else return 1; fi
+  release_claim
 }
 
 main() {
@@ -1274,6 +1442,7 @@ main() {
   if ! preflight; then echo "Not starting. Fix the FAIL lines above (run.sh doctor shows every check)." >&2; exit 2; fi
   take_lock
   log "repo=$REPO trusted=[$ALLOWED_AUTHORS] max_attempts=$MAX_ATTEMPTS max_actions=$MAX_ACTIONS dry_run=$DRY_RUN"
+  requeue_stale
   sync_merged
   while (( actions < MAX_ACTIONS )); do
     pick_and_run || { log "nothing left to do"; break; }
