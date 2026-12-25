@@ -45,12 +45,32 @@ same is `/plugin marketplace add minhtruong92/agent-factory`, then `/plugin inst
 
 ### Claude on claude.ai (cloud sessions)
 
-What you install on your computer does not reach cloud sessions. Add it to your claude.ai account instead:
+What you install on your computer does not reach cloud sessions. Add it to your claude.ai account instead. The button
+names below come from [Claude's plugin documentation](https://claude.com/docs/plugins/overview); the screens may change.
 
-1. Open [claude.ai/customize/plugins](https://claude.ai/customize/plugins).
-2. Add the marketplace `minhtruong92/agent-factory`.
-3. Turn on `af`.
-4. Start a **new** session on your project.
+**Install (once per account)**
+
+1. Open <https://claude.ai/customize/plugins>, signed in to the account you use for cloud sessions. From the menu:
+   **Plugins** in the sidebar, or **Customize** and then **Plugins**.
+2. Select **Add**, then **Add marketplace**.
+3. Enter `minhtruong92/agent-factory` and confirm.
+4. Open the plugin **af** and select **Add**.
+5. Open `af` again and check that its toggle is on. Adding the marketplace alone is not enough.
+6. Start a **new** session at <https://claude.ai/code> on your repository.
+7. Type `/af` in the message box: `/af:run` must be offered.
+
+**First run on a project**
+
+1. Type `/af:init`, then merge the files it creates into the base branch through a pull request.
+2. In a new session, ask Claude to run `scripts/agents/run.sh labels` (once per repository: creates the labels).
+3. Label one small issue `ready` and `points-2`, then type `/af:run once`.
+
+**Update later:** on the Plugins page select **Check for updates**, or turn on **Sync automatically** for the
+marketplace. Then start a new session.
+
+**No "Add marketplace" button?** On Team and Enterprise plans an Owner decides whether members may add their own. An
+Owner cannot sync this repository for the whole organization as it is, because that needs a private or internal
+repository: copy `agent-factory` into a private repository of the organization and sync that one.
 
 ### GitHub Copilot CLI
 
