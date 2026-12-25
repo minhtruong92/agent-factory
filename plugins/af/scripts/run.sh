@@ -727,17 +727,18 @@ issue_points() { # issue
 # permission), and falls back to the check runs API for tokens that do have it. Any run that is not a success,
 # neutral or skipped counts as red, including cancelled and action_required, so this fails closed.
 ci_state() { # sha
-  local out total pending bad
+  local out total pending bad held
   out=$(gh api "repos/$REPO/actions/runs?head_sha=$1&per_page=100" --jq \
-    "[.total_count, ([.workflow_runs[] | select(.status != \"completed\")] | length), ([.workflow_runs[] | select(.status == \"completed\" and (.conclusion | IN(\"success\",\"neutral\",\"skipped\") | not))] | length)] | @tsv" \
+    "[.total_count, ([.workflow_runs[] | select(.status != \"completed\")] | length), ([.workflow_runs[] | select(.status == \"completed\" and (.conclusion | IN(\"success\",\"neutral\",\"skipped\",\"action_required\") | not))] | length), ([.workflow_runs[] | select(.conclusion == \"action_required\")] | length)] | @tsv" \
     2>/dev/null) \
   || out=$(gh api "repos/$REPO/commits/$1/check-runs?per_page=100" --jq \
-    "[.total_count, ([.check_runs[] | select(.status != \"completed\")] | length), ([.check_runs[] | select(.status == \"completed\" and (.conclusion | IN(\"success\",\"neutral\",\"skipped\") | not))] | length)] | @tsv" \
+    "[.total_count, ([.check_runs[] | select(.status != \"completed\")] | length), ([.check_runs[] | select(.status == \"completed\" and (.conclusion | IN(\"success\",\"neutral\",\"skipped\",\"action_required\") | not))] | length), ([.check_runs[] | select(.conclusion == \"action_required\")] | length)] | @tsv" \
     2>/dev/null) \
   || { echo unknown; return; }
-  read -r total pending bad <<<"$out"
+  read -r total pending bad held <<<"$out"
   if [[ -z ${total:-} ]] || (( total > 100 )); then echo unknown
   elif (( bad > 0 )); then echo red
+  elif (( held > 0 )); then echo approval   # GitHub waits for a person before it runs the workflows
   elif (( total == 0 || pending > 0 )); then echo pending
   else echo green; fi
 }
@@ -771,6 +772,7 @@ try_auto_merge() { # issue pr
   case $state in
     green) ;;
     red)     AUTOMERGE_WHY="CI is red on \`${head:0:7}\`"; return 1 ;;
+    approval) AUTOMERGE_WHY="CI has not run on \`${head:0:7}\`: GitHub waits for you to approve the workflow runs on the pull request"; return 1 ;;
     pending) AUTOMERGE_WHY="CI did not finish within ${CI_WAIT}s on \`${head:0:7}\`"; return 1 ;;
     *)       AUTOMERGE_WHY="CI status could not be read (the token needs the Actions: read permission), so nothing was merged blindly"; return 1 ;;
   esac
@@ -799,6 +801,7 @@ qa_begin() { # issue
     mkdir -p "$evidence"
     write_issue_file "$n" "$out"; write_pr_file "$pr" "$out"
     start=$(git -C "$dir" rev-parse HEAD); ci=$(ci_state "$start")
+    if [[ $ci == approval ]]; then ci="not run (GitHub waits for a person to approve the workflows). This is not red CI: judge by your own checks"; fi
   fi
   chrome=$(detect_chrome)
   J_ROLE=qa; J_N=$n; J_MODE=review; J_FROM=in-review; J_TRIES=$tries; J_DIR=$dir; J_OUT=$out; J_START=$start; J_PR=$pr

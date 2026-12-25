@@ -271,6 +271,7 @@ rm scripts/agents/run.sh
 | `Marketplace "agent-factory" not found` on `update` | The marketplace was never added here. Run `claude plugin marketplace add minhtruong92/agent-factory`, then `claude plugin install af@agent-factory` (`copilot plugin ...` for Copilot). |
 | `The af plugin was not found` | Install the plugin on this machine, or point `AGENT_PIPELINE_HOME` at `plugins/af` in a checkout of this repository. |
 | Copilot fails to authenticate although `copilot login` worked | `GH_TOKEN` or `GITHUB_TOKEN` takes precedence. Unset it, or set `COPILOT_GITHUB_TOKEN`. |
+| CI on a pull request says "action required" / **Approve and run workflows** | GitHub holds the workflows of a commit Copilot pushed until a person approves them; nothing is auto-merged before that. Approve on the pull request, or let them run by themselves: repository **Settings > Copilot > Cloud**, under **Policies** turn off **Require approval for workflow runs**. Unreviewed agent code then runs with what your workflows can access. |
 | Merged PRs do not close their issues | Make the pipeline's `BASE_BRANCH` the repository's default branch. |
 | An issue went to `needs-human` | Read the runner's comment on the issue, fix the cause, then `scripts/agents/run.sh reset N`. |
 

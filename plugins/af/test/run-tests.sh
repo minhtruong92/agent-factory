@@ -957,6 +957,14 @@ t_launcher_finds_the_installed_plugin() {
   mkdir -p "$home/.claude/plugins/synced/org_account"; ln -s "$SRC" "$home/.claude/plugins/synced/org_account/af"
   launch doctor; eq "found among the claude.ai account plugins (cloud session)" "$RC" 0
   rm -rf "$home/.claude"
+  # an updated account plugin is synced into af~g<generation>, and the newest one wins
+  local synced="$home/.claude/plugins/synced/org_account"
+  mkdir -p "$synced"; ln -s "$SRC" "$synced/af~g2"
+  launch doctor; eq "found after an update" "$RC" 0
+  mkdir -p "$synced/af/scripts"; printf '#!/bin/sh\necho OLD-COPY; exit 3\n' >"$synced/af/scripts/run.sh"
+  mkdir -p "$synced/af~g10/scripts"; printf '#!/bin/sh\necho NEWEST-COPY\n' >"$synced/af~g10/scripts/run.sh"
+  launch doctor; has "the highest generation" "$OUTPUT" "NEWEST-COPY"
+  rm -rf "$home/.claude"
   launch doctor; eq "not installed: exit code" "$RC" 2
   has "not installed: says how to install" "$OUTPUT" "claude plugin install af@agent-factory"
 }
@@ -1331,6 +1339,19 @@ t_session_prompt_in_a_copilot_sandbox_asks_for_the_co_author_line() {
   has "co-author line" "$(cat "$(job PROMPT_FILE)")" "Co-authored-by: copilot-swe-agent[bot]"
   new_env session-no-coauthor 2; run_once next
   hasnt "only there" "$(cat "$(job PROMPT_FILE)")" "Co-authored-by"
+}
+
+# GitHub can hold the workflows of an agent's commit until a person approves them: CI has not run, it is not red.
+t_session_ci_waiting_for_approval_is_not_a_failure() {
+  new_env session-ci-approval 2
+  EXTRA_ENV=(FAKE_CI=action_required)
+  run_once next; dev_work; run_once finish 1 "RESULT: DONE added it"
+  run_once next
+  has "QA is told it did not run" "$(cat "$(job PROMPT_FILE)")" "not run"
+  qa_work; run_once finish 1 "RESULT: PASS"
+  eq "nothing is merged without CI" "$(merged)" 0
+  eq "your turn" "$(labels)" "points-2,qa-passed"
+  has "says what to do" "$(comments)" "approve the workflow runs"
 }
 
 t_session_big_issue_waits_for_a_human() {

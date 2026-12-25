@@ -17,6 +17,10 @@ Arguments given: $ARGUMENTS. `once` means a single job. A number is the most job
 `scripts/agents/cloud.sh`; use that one there, with the same arguments. With neither, say that the project has to be
 set up with `/af:init` first, and stop.
 
+With `scripts/agents/run.sh`, put `AGENT_PIPELINE_HOME="${AGENT_PIPELINE_HOME:-${CLAUDE_PLUGIN_ROOT}}"` in front of
+every runner command below. The project's launcher then uses this copy of the plugin, also where it cannot find it by
+itself.
+
 1. Run `<runner> doctor session`. If a line says `FAIL`, explain it with the fix and stop. One exception: if the only
    problem is that this checkout is not on the base branch or is behind it, and `git status` shows no changes, switch to
    the base branch (`git switch <base>`, or `git switch -c <base> --no-track origin/<base>` if there is none), then
