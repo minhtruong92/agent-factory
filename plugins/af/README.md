@@ -9,7 +9,7 @@ What the plugin gives you:
 
 | Part | What it is |
 |---|---|
-| `agents/ba.md`, `dev.md`, `qa.md` | The three roles. Nothing in them names a language, framework or branch. |
+| `agents/ba.md`, `dev.md`, `qa.md`, `qc.md` | The roles (`qc` is QA without the source code). Nothing in them names a language, framework or branch. |
 | `scripts/run.sh` | The runner: owns labels, pushes, pull requests, QA reviews, screenshots, merging of small green PRs. |
 | `scripts/init.sh`, skill `/af:init` | Sets the pipeline up in any repository (Go, Node, Python or generic presets). |
 | skill `/af:ba` | The BA agent inside the current conversation, also in a cloud session. |
@@ -70,6 +70,14 @@ scripts/agents/run.sh                 # the loop: dev, QA, auto-merge of 1-3 poi
 scripts/agents/run.sh status | once | sync | reset N | selftest
 ```
 
+## QA with or without the source code
+
+`QA_MODE` in `.agents/config`. `init` writes `blackbox`: the developer keeps `qa-env/` (start, stop, how to use), the
+runner starts the app and QA tests it without seeing the code. `code` (also when the key is missing, so projects set up
+earlier do not change): QA reads the diff and runs the checks itself. To switch an existing project, add
+`QA_MODE=blackbox` and the commands QA needs, for example `QA_COMMANDS="curl node"`. What this gives up and how strong
+the separation is: [Black-box QA](docs/pipeline.md#black-box-qa-qa_modeblackbox).
+
 ## Two ways to run
 
 | | `/af:run` in a session | `scripts/agents/run.sh` in a terminal or CI |
@@ -103,7 +111,7 @@ The second one is stricter. Use it where an agent must not be able to reach GitH
 ## Layout
 
 ```
-.claude-plugin/plugin.json   manifest             agents/    ba, dev, qa
+.claude-plugin/plugin.json   manifest             agents/    ba, dev, qa, qc
 scripts/run.sh               the runner           skills/    init, doctor, ba, run
 scripts/init.sh              project setup        templates/ presets, project.md, GitHub templates, launcher, workflow
 scripts/setup-labels.sh      (via run.sh labels)  test/      run-tests.sh, fakebin/, fixtures/

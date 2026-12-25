@@ -61,10 +61,41 @@ For points 1 to 3, `run.sh` squash-merges the PR itself only when **all** of the
 After merging, the script closes the issue itself (`Closes #N` only works when the PR targets the repository's
 default branch). Switch the behaviour off with `AUTO_MERGE=0`; change the threshold with `AUTO_MERGE_MAX_POINTS`.
 
+## Black-box QA (`QA_MODE=blackbox`)
+QA works like a tester outside the team: it gets the issue and the running app, never the source code. No extra agent
+run: the QA job uses the role `agents/qc.md` instead of `agents/qa.md`.
+
+1. **The developer builds the environment** and commits it on the branch. It is reused by later issues.
+
+   | File | What it does |
+   |---|---|
+   | `qa-env/up.sh` | Run from the repository root. Builds and starts the app on mock data, returns when it is ready, leaves services in the background with their output in a file. Safe to run again. A program without a server is copied into `$QA_WORK_DIR`. |
+   | `qa-env/down.sh` | Stops it (optional). |
+   | `qa-env/README.md` | How to use the app: URL or command, test accounts, test data. The only thing QA is told about it. |
+
+2. **The runner starts it** from its own checkout of the branch, without its GitHub and model tokens, at most
+   `QA_ENV_TIMEOUT` (default 10m), and stops it after the verdict. If a file is missing or `up.sh` fails, the issue
+   goes back to the developer (`needs-fix`) and no QA agent is started.
+3. **QA works in a new folder outside the repository** (under `$TMPDIR`) that holds `issue.md` and `ENV.md`. It gets no
+   PR text, no git, and of the commands only `QA_COMMANDS`.
+
+A pull request that changes `qa-env/` is never merged automatically: it decides what QA tested.
+
+What you give up: **nobody reads the code**. QA cannot see weakened tests, unrequested changes or security problems
+that do not show in the app, and it adds no tests. CI, the protected paths and your own review are what is left.
+
+How strong the separation is:
+- `run.sh` with `claude`: reading the clone with the file tools or `cat` is denied. It is **not a sandbox**: an
+  interpreter or `curl file://` in `QA_COMMANDS` can still read any file of the machine.
+- `run.sh` with `copilot`: Copilot's own limit to the working folder, with the same gap.
+- `/af:run`: the sub-agent has the session's tools, so this is an instruction only.
+- For a hard boundary, have `up.sh` run the app somewhere QA can only reach over the network, and run the pipeline so
+  that the QA process cannot read the clone (another user or container). The runner does not set that up.
+
 ## What is project-specific, and where it lives
 | File | Holds | Read by |
 |---|---|---|
-| `.agents/config` | Branch name, which commands agents may run (`AGENT_COMMANDS`, `QA_COMMANDS`), protected paths (`AUTO_MERGE_DENY`), which files QA may add (`TEST_FILE_REGEX`), limits. Plain `KEY=value` lines: it is parsed, never executed, unknown keys are refused, and an environment variable of the same name wins | the runner |
+| `.agents/config` | Branch name, which commands agents may run (`AGENT_COMMANDS`, `QA_COMMANDS`), protected paths (`AUTO_MERGE_DENY`), which files QA may add (`TEST_FILE_REGEX`), limits, `QA_MODE`. Plain `KEY=value` lines: it is parsed, never executed, unknown keys are refused, and an environment variable of the same name wins | the runner |
 | `.agents/project.md` | What the project is, how to run the checks, the PR template, how to take screenshots | put into every agent prompt |
 | the plugin's `agents/{dev,qa,ba}.md` | The roles. Nothing in them names a language, a framework or a branch. They live in the plugin, outside the project repository | the runner copies the role into each worktree; the BA is `claude --agent af:ba` |
 
