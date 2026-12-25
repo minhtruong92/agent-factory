@@ -28,7 +28,9 @@ See [the full description](plugins/af/docs/pipeline.md).
 
 ## Install
 
-A plugin is installed per machine and user, so repeat this on every machine or account that runs the pipeline.
+A plugin is installed per machine and user, so **everyone adds the marketplace and installs `af` themselves**, on every
+machine or account that runs the pipeline. The repository is public: no access has to be granted. **First time: `add`,
+then `install`.** `update` only works after that (see [Update and uninstall](#update-and-uninstall)).
 
 ### Claude Code
 
@@ -38,7 +40,17 @@ claude plugin install af@agent-factory
 claude plugin list
 ```
 
-`claude plugin list` must show `af@agent-factory`. Restart Claude Code if it was already open.
+`claude plugin list` must show `af@agent-factory`. Restart Claude Code if it was already open. Inside Claude Code the
+same is `/plugin marketplace add minhtruong92/agent-factory`, then `/plugin install af@agent-factory`.
+
+### Claude on claude.ai (cloud sessions)
+
+What you install on your computer does not reach cloud sessions. Add it to your claude.ai account instead:
+
+1. Open [claude.ai/customize/plugins](https://claude.ai/customize/plugins).
+2. Add the marketplace `minhtruong92/agent-factory`.
+3. Turn on `af`.
+4. Start a **new** session on your project.
 
 ### GitHub Copilot CLI
 
@@ -49,6 +61,9 @@ copilot plugin marketplace add minhtruong92/agent-factory
 copilot plugin install af@agent-factory
 copilot plugin list
 ```
+
+Installing does not set up a project: run [`/af:init`](#set-up-a-project) once in each repository that should use the
+pipeline.
 
 ## Set up a project
 
@@ -233,6 +248,7 @@ rm scripts/agents/run.sh
 
 | Symptom | Fix |
 |---|---|
+| `Marketplace "agent-factory" not found` on `update` | The marketplace was never added here. Run `claude plugin marketplace add minhtruong92/agent-factory`, then `claude plugin install af@agent-factory` (`copilot plugin ...` for Copilot). |
 | `The af plugin was not found` | Install the plugin on this machine, or point `AGENT_PIPELINE_HOME` at `plugins/af` in a checkout of this repository. |
 | Copilot fails to authenticate although `copilot login` worked | `GH_TOKEN` or `GITHUB_TOKEN` takes precedence. Unset it, or set `COPILOT_GITHUB_TOKEN`. |
 | Merged PRs do not close their issues | Make the pipeline's `BASE_BRANCH` the repository's default branch. |
