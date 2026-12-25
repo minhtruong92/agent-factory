@@ -1,6 +1,6 @@
 {
   "name": "af",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A BA → Dev → QA pipeline on GitHub issues. Three agents plus a runner that owns labels, pushes, pull requests, QA reviews and the merge of small, green PRs. Runs on Claude Code or GitHub Copilot CLI. Works on your machine and in the cloud. Includes /af:init to set it up in any repository.",
   "author": { "name": "minhtruong92" },
   "repository": "https://github.com/minhtruong92/agent-factory",
