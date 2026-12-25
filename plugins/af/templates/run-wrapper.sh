@@ -18,8 +18,13 @@ claude_plugin() {
   d=$(ls -d "$root"/cache/*/af/*/ 2>/dev/null | sort -V | tail -1 || true)
   if [[ -n $d && -f $d/scripts/run.sh ]]; then echo "${d%/}"; return 0; fi
   # a plugin turned on in the claude.ai account (this is how a cloud session gets it)
-  d=$(ls -d "$root"/synced/*/af/ 2>/dev/null | tail -1 || true)
-  if [[ -n $d && -f $d/scripts/run.sh ]]; then echo "${d%/}"; return 0; fi
+  # An updated plugin is synced into af~g<generation> instead of af: take the highest generation.
+  d=$(for p in "$root"/synced/*/af/ "$root"/synced/*/af~g*/; do
+        [[ -f ${p}scripts/run.sh ]] || continue
+        g=${p%/}; g=${g##*/af}; g=${g#?g}
+        printf '%s\t%s\n' "${g:-1}" "${p%/}"
+      done | sort -n | tail -1 | cut -f2)
+  if [[ -n $d ]]; then echo "$d"; return 0; fi
   return 1
 }
 
