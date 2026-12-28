@@ -1165,7 +1165,8 @@ review_end() {
   drop_worktree "$n"
   if (( rc != 0 )); then comment "$n" "⚠️ Review run $((tries+1))/$MAX_ATTEMPTS has no usable verdict: $QA_WHY."; return; fi
   case $ROLE_RESULT in
-    PASS*)    del_label "$n" code-review; add_label "$n" in-review
+    PASS*)    unbump "$n" review || log "#$n: could not give the attempt back"
+              del_label "$n" code-review; add_label "$n" in-review
               comment "$n" "🔍 Code review passed PR #$pr. Waiting for QA." ;;
     FAIL*)    del_label "$n" code-review; add_label "$n" needs-fix
               comment "$n" "❌ Code review failed PR #$pr: ${ROLE_RESULT#FAIL }. Details are in the PR review. The dev agent will pick it up." ;;

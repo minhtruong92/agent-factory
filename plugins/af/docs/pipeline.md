@@ -72,7 +72,8 @@ The dev agent's pull request gets the label `code-review`. The runner test-merge
 worktree and starts the role `agents/reviewer.md`: acceptance criteria and root cause before the diff, the project's
 checks, every reader and writer of what changed, and a mutation test of the new tests. Only a `PASS` moves the issue to
 `in-review`, where QA picks it up. A `FAIL` goes back to the developer. A pull request that cannot be merged with the
-base branch goes to `needs-human`. Review runs are capped by `MAX_ATTEMPTS` like dev and QA runs. Nothing from the
+base branch goes to `needs-human`. Reviews that fail or give no verdict are capped by `MAX_ATTEMPTS`;
+a review that passes is not counted. Nothing from the
 review worktree is pushed.
 
 `init` turns it on. A project set up earlier keeps the old flow until it adds `REVIEW_STEP=1` to `.agents/config` and

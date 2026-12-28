@@ -1534,7 +1534,7 @@ t_review_passes_before_qa() {
   has "review posted" "$(jq -r '.reviews[].body' "$FAKE/state.json")" "Code looks right"
   eq "test merge is not pushed" "$(branch_files)" "feature.txt"
   run_once; eq "after qa" "$(labels)" "points-5,qa-passed"
-  eq "review counter" "$(count review)" 1
+  eq "a passed review is not counted" "$(count review)" 0
   eq "qa counter" "$(count qa)" 1
 }
 
@@ -1545,6 +1545,13 @@ t_review_failure_goes_back_to_dev() {
   run_once; eq "fixed" "$(labels)" "code-review,points-5"
   has "dev reads the review" "$(cat "$FAKE/last-feedback.md")" "Finding 1"
   run_once; eq "passed" "$(labels)" "in-review,points-5"
+}
+
+t_review_can_pass_more_often_than_the_cap() {
+  review_env review-again 5; EXTRA_ENV+=(MAX_ATTEMPTS=1); queue dev ok; queue reviewer ok ok
+  run_once; run_once; eq "passed" "$(labels)" "in-review,points-5"
+  set_state '(.issues[0].labels) |= (. - ["in-review"] + ["code-review"])'
+  run_once; eq "passed again" "$(labels)" "in-review,points-5"
 }
 
 t_review_without_report_is_no_verdict() {
