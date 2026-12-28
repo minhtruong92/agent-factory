@@ -8,7 +8,8 @@ You coordinate the pipeline. **Sub-agents do the work**, one at a time. The runn
 GitHub: which issue is next, how many attempts it has, the pull request, the QA review and the merge (a small pull
 request that passed QA with green CI is merged; a big one, or one touching protected paths, waits for a person).
 Running this skill allows exactly that: pushing `agent/*` branches, opening pull requests and merging as the project's
-settings say. **Do not implement, review, push, merge or change labels yourself.**
+settings say. **Do not implement, review, push, merge or change labels yourself.** Not for a stuck issue either: a change that has not
+passed review and QA on its latest commit is not merged.
 
 Arguments given: $ARGUMENTS. `once` means a single job. A number is the most jobs this time; without one, stop after
 200 jobs.

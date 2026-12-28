@@ -314,7 +314,10 @@ sync_merged() {
         --jq '(.[0] // empty) | [.number, .state, (.merged_at // "-")] | @tsv' 2>/dev/null || true)
       [[ -n $line ]] || continue
       IFS=$'\t' read -r pr state merged <<<"$line"
-      [[ $state == closed ]] || continue
+      if [[ $state != closed ]]; then
+        if [[ $l == qa-passed ]]; then recheck_passed "$n" "$pr"; fi
+        continue
+      fi
       if [[ $merged != - ]]; then
         for x in qa-passed in-review code-review needs-fix in-progress; do del_label "$n" "$x"; done
         run gh api -X PATCH "repos/$REPO/issues/$n" -f state=closed -f state_reason=completed >/dev/null
@@ -338,6 +341,33 @@ sync_merged() {
         --jq ".[] | select(.pull_request == null) | select((.status.name // \"\") != \"$want\") | \"\\(.number)\\t\\(.user.login)\"")
   done
   return 0
+}
+
+# A conflict is work for the developer, and what comes out of it is reviewed and tested again.
+back_to_dev_for_conflict() { # issue pr label-to-drop
+  del_label "$1" "$3"; add_label "$1" needs-fix
+  comment "$1" "🔀 PR #$2 conflicts with \`$BASE_BRANCH\`. The dev agent will merge it and resolve the conflict, then the change is checked again."
+}
+
+# A pass counts for one commit only. A qa-passed pull request that got new commits, or no longer merges, goes back.
+recheck_passed() { # issue pr
+  local n=$1 pr=$2 head mergeable verified again=in-review
+  read -r head mergeable < <(gh api "repos/$REPO/pulls/$pr" --jq '[.head.sha, (.mergeable|tostring)] | @tsv' 2>/dev/null) || true
+  [[ -n ${head:-} ]] || return 0
+  if [[ ${mergeable:-} == false ]]; then back_to_dev_for_conflict "$n" "$pr" qa-passed; return 0; fi
+  verified=$(verified_sha "$n") || return 0
+  [[ -n $verified && $verified != "$head" ]] || return 0
+  if [[ $REVIEW_STEP == 1 ]]; then again=code-review; fi
+  del_label "$n" qa-passed; add_label "$n" "$again"
+  comment "$n" "🔁 PR #$pr has commits that QA has not seen (\`${head:0:7}\`). They are checked before anything is merged."
+}
+
+verified_sha() { # issue -> the commit the last QA pass was given for (empty when none is recorded)
+  local allow
+  allow=$({ printf '%s\n' $ALLOWED_AUTHORS "$ME"; } | jq -R 'select(length > 0) | ascii_downcase' | jq -sc .) || return 1
+  gh api --paginate "repos/$REPO/issues/$1/comments?per_page=100" | jq -rs --argjson allow "$allow" '
+    [ (add // [])[] | select((.user.login | ascii_downcase) as $u | $allow | index($u))
+      | (.body // "") | capture("<!-- agent-pipeline verified=(?<s>[0-9a-f]+) -->").s ] | last // ""'
 }
 
 escalate() { # issue, label to drop, reason
@@ -632,6 +662,10 @@ dev_publish() { # issue mode dir start_sha out
   head=$(git -C "$dir" rev-parse HEAD)
   pr=$(open_pr_number "$n")
   if [[ -n $(git -C "$dir" status --porcelain 2>/dev/null) ]]; then log "#$n: uncommitted files left in the worktree (not pushed)"; fi
+  if git -C "$dir" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    FAIL_WHY="the merge conflict with $BASE_BRANCH was not resolved and committed, nothing was pushed"; return 1; fi
+  if git -C "$dir" diff -U0 "origin/$BASE_BRANCH...HEAD" | grep -qE '^\+(<<<<<<<|>>>>>>>) '; then
+    FAIL_WHY="the commits still hold conflict markers, nothing was pushed"; return 1; fi
   if [[ $head == "$start" && ! ( $mode == fix && -s $out/pr-comment.md ) ]]; then
     FAIL_WHY="the dev agent reported DONE but made no new commits"; return 1; fi
   if [[ $head != "$start" ]]; then
@@ -737,6 +771,7 @@ qa_publish() { # issue pr dir start_sha out verdict
     if [[ -n $bad ]]; then QA_WHY="the QA agent committed non-test files (${bad% }); nothing was pushed"; return 2; fi
     push_branch "$n" "$dir" || { QA_WHY="could not push the test files the QA agent added"; return 1; }
   fi
+  QA_SHA=$head
   if [[ $verdict == BLOCKED* && ! -s $out/review.md ]]; then return 0; fi   # a question needs no report
   if [[ ! -s $out/review.md ]]; then QA_WHY="the QA agent gave a verdict but wrote no report (review.md), so nothing could be posted"; return 1; fi
   f="$out/review-final.md"; { head -c 60000 "$out/review.md"; printf '\n\n<!-- agent-pipeline -->\n'; } >"$f"
@@ -795,13 +830,25 @@ dev_begin() { # issue mode(new|fix)
     if [[ $mode == fix ]]; then pr=$(open_pr_number "$n"); if [[ -n $pr ]]; then write_feedback_file "$pr" "$out"; fi; fi
     start=$(git -C "$dir" rev-parse HEAD)
     resume_unpushed "$n" "$dir" "$out"   # after start: restored commits count as new, so they are checked again
+    if [[ $mode == fix ]]; then start_conflicting_merge "$dir"; fi
   fi
   J_ROLE=dev; J_N=$n; J_MODE=$mode; J_FROM=$from; J_TRIES=$tries; J_DIR=$dir; J_OUT=$out; J_START=$start; J_PR=""
   J_AGENT=dev; J_SRC=$dir; J_ENV=""
   J_PROMPT="$(role_prompt dev "$n" "$mode" "$out")$([[ $mode == fix ]] && printf '\nReview feedback to address (QA and trusted reviewers, newest first): %s/feedback.md' "$out")"
   if [[ $QA_MODE == blackbox ]]; then J_PROMPT+=$'\n\n'"$(qa_env_note)"; fi
   J_PROMPT+=$(checks_note "$out")
+  if [[ $DRY_RUN != 1 ]] && git -C "$dir" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    J_PROMPT+=$'\n\n'"A merge of origin/$BASE_BRANCH is in progress in your worktree and has conflicts. Resolve them first, keeping what both sides meant to do, rebuild generated files instead of editing them by hand, then \`git add\` and \`git commit\`."
+  fi
   return 0
+}
+
+# Leaves the merge in the worktree only when it conflicts: that is the one case the developer has to merge the base.
+start_conflicting_merge() { # dir
+  local g=(git -C "$1" -c core.hooksPath=/dev/null -c user.name=agent-pipeline -c user.email=agent-pipeline@example.invalid -c commit.gpgsign=false)
+  if "${g[@]}" merge -q --no-commit --no-ff "origin/$BASE_BRANCH" >/dev/null 2>&1; then
+    "${g[@]}" merge --abort >/dev/null 2>&1 || true
+  fi
 }
 
 # Everything after it, from ROLE_RESULT: push, pull request, labels, comment.
@@ -946,8 +993,8 @@ ci_state() { # sha
 # Merges the PR itself when it is safe to do so. Returns 0 if merged (or would be, in dry-run), else 1 with
 # AUTOMERGE_WHY set. Every check fails closed: anything unknown leaves the merge to a human.
 AUTOMERGE_WHY=""
-try_auto_merge() { # issue pr
-  local n=$1 pr=$2 points head base draft headrepo state waited=0 files hit
+try_auto_merge() { # issue pr verified-sha
+  local n=$1 pr=$2 verified=$3 points head base draft headrepo state waited=0 files hit
   AUTOMERGE_WHY=""
   if [[ $AUTO_MERGE != 1 ]]; then AUTOMERGE_WHY="automatic merging is switched off (AUTO_MERGE=0)"; return 1; fi
   points=$(issue_points "$n" 2>/dev/null || true)
@@ -957,6 +1004,8 @@ try_auto_merge() { # issue pr
   read -r head base draft headrepo < <(gh api "repos/$REPO/pulls/$pr" \
     --jq '[.head.sha, .base.ref, (.draft|tostring), .head.repo.full_name] | @tsv' 2>/dev/null) || true
   if [[ -z ${head:-} ]]; then AUTOMERGE_WHY="the pull request could not be read"; return 1; fi
+  if [[ $DRY_RUN != 1 && $head != "$verified" ]]; then
+    AUTOMERGE_WHY="commits were pushed after QA started: \`${head:0:7}\` has not been checked"; return 1; fi
   if [[ $base != "$BASE_BRANCH" || $draft == true || $headrepo != "$REPO" ]]; then
     AUTOMERGE_WHY="the pull request is a draft, or not from this repository into $BASE_BRANCH"; return 1; fi
   files=$(gh api --paginate "repos/$REPO/pulls/$pr/files?per_page=100" --jq '.[].filename' 2>/dev/null) || files=""
@@ -1080,11 +1129,11 @@ qa_end() {
   if (( rc == 1 )); then comment "$n" "⚠️ QA run $((tries+1))/$MAX_ATTEMPTS has no usable verdict: $QA_WHY."; return; fi
   case $ROLE_RESULT in
     PASS*)    del_label "$n" in-review
-              if try_auto_merge "$n" "$pr"; then
+              if try_auto_merge "$n" "$pr" "$QA_SHA"; then
                 comment "$n" "✅ QA passed PR #$pr and it was **merged automatically** ($(issue_points "$n") points, CI green on the exact commit QA reviewed). The QA review is on the PR; screenshots, if any, are above."
               else
                 add_label "$n" qa-passed
-                comment "$n" "✅ QA passed PR #$pr. **Your turn**: review and merge. Not merged automatically because ${AUTOMERGE_WHY:-of an unknown reason}."
+                comment "$n" "✅ QA passed PR #$pr. **Your turn**: review and merge. Not merged automatically because ${AUTOMERGE_WHY:-of an unknown reason}."$'\n\n'"<!-- agent-pipeline verified=$QA_SHA -->"
               fi ;;
     FAIL*)    del_label "$n" in-review; add_label "$n" needs-fix
               comment "$n" "❌ QA failed PR #$pr: ${ROLE_RESULT#FAIL }. Details are in the PR review. The dev agent will pick it up." ;;
@@ -1121,7 +1170,8 @@ review_begin() { # issue
     if ! git -C "$dir" -c core.hooksPath=/dev/null -c user.name=agent-pipeline -c user.email=agent-pipeline@example.invalid \
          -c commit.gpgsign=false merge -q --no-edit "origin/$BASE_BRANCH" >/dev/null 2>&1; then
       drop_worktree "$n"
-      escalate "$n" code-review "PR #$pr could not be test-merged with \`$BASE_BRANCH\` (most likely a conflict). Resolve it on branch agent/issue-$n"; return 1
+      unbump "$n" review || log "#$n: could not give the attempt back"
+      back_to_dev_for_conflict "$n" "$pr" code-review; return 1
     fi
     write_issue_file "$n" "$out"; write_pr_file "$pr" "$out"
   fi

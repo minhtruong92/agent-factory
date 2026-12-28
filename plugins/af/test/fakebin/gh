@@ -20,7 +20,7 @@ pr_json() { # number
   br=$(jq -r --argjson n "$n" '.pulls[] | select(.number == $n) | .branch' "$S")
   sha=$(git --git-dir="$FAKE_ORIGIN" rev-parse "refs/heads/$br" 2>/dev/null || echo 0000000)
   jq -c --argjson n "$n" --arg sha "$sha" --arg repo "$REPO_NAME" '.pulls[] | select(.number == $n) |
-    {number, title, body, state, merged_at, draft: false, html_url: "https://github.com/\($repo)/pull/\(.number)",
+    {number, title, body, state, merged_at, draft: false, mergeable: .mergeable, html_url: "https://github.com/\($repo)/pull/\(.number)",
      base: {ref: "main"}, head: {sha: $sha, ref: .branch, repo: {full_name: $repo}}}' "$S"
 }
 

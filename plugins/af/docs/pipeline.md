@@ -71,10 +71,13 @@ ready → in-progress → code-review → in-review → qa-passed
 The dev agent's pull request gets the label `code-review`. The runner test-merges it with `BASE_BRANCH` in a throwaway
 worktree and starts the role `agents/reviewer.md`: acceptance criteria and root cause before the diff, the project's
 checks, every reader and writer of what changed, and a mutation test of the new tests. Only a `PASS` moves the issue to
-`in-review`, where QA picks it up. A `FAIL` goes back to the developer. A pull request that cannot be merged with the
-base branch goes to `needs-human`. Reviews that fail or give no verdict are capped by `MAX_ATTEMPTS`;
-a review that passes is not counted. Nothing from the
-review worktree is pushed.
+`in-review`, where QA picks it up. A `FAIL` goes back to the developer. A pull request that conflicts with the
+base branch goes back to the developer too: the runner starts the merge in the developer's worktree, the developer
+resolves it, and the result is reviewed and tested again. Reviews that fail or give no verdict are capped by
+`MAX_ATTEMPTS`; a review that passes is not counted. Nothing from the review worktree is pushed.
+
+A QA pass counts for one commit. `run.sh` merges only that commit, and a `qa-passed` pull request that gets new
+commits or starts to conflict goes back to be checked. `run.sh` cannot stop a person from merging by hand.
 
 `init` turns it on. A project set up earlier keeps the old flow until it adds `REVIEW_STEP=1` to `.agents/config` and
 runs `run.sh labels` again.

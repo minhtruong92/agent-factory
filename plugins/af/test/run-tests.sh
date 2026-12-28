@@ -1560,13 +1560,32 @@ t_review_without_report_is_no_verdict() {
   has "says why" "$(comments)" "no usable verdict"
 }
 
-t_review_conflict_goes_to_a_human() {
-  review_env review-conflict 5; queue dev ok
+t_review_conflict_goes_back_to_dev() {
+  review_env review-conflict 5; queue dev ok resolve; queue reviewer ok; queue qa pass
   run_once
   git clone -q "$ORIGIN" "$E/clash" && ( cd "$E/clash" && echo other >feature.txt && git add -A && git commit -qm clash && git push -q origin main )
   ( cd "$REPO_DIR" && git pull -q origin main )
-  run_once; eq "human" "$(labels)" "needs-human,points-5"
-  has "says why" "$(comments)" "could not be test-merged"
+  run_once; eq "back to dev" "$(labels)" "needs-fix,points-5"
+  eq "review not counted" "$(count review)" 0
+  run_once; eq "resolved" "$(labels)" "code-review,points-5"
+  has "dev is told" "$(cat "$FAKE/last-prompt.dev")" "has conflicts"
+  run_once; eq "reviewed again" "$(labels)" "in-review,points-5"
+  run_once; eq "tested again" "$(labels)" "points-5,qa-passed"
+}
+
+t_qa_pass_counts_for_one_commit() {
+  review_env stale-pass 5; queue dev ok; queue reviewer ok; queue qa pass
+  run_once; run_once; run_once; eq "passed" "$(labels)" "points-5,qa-passed"
+  git clone -q "$ORIGIN" "$E/late" && ( cd "$E/late" && git checkout -q agent/issue-1 && echo late >late.txt && git add -A && git commit -qm late && git push -q origin agent/issue-1 )
+  run_once sync; eq "checked again" "$(labels)" "code-review,points-5"
+  has "says why" "$(comments)" "QA has not seen"
+}
+
+t_qa_pass_that_starts_to_conflict_goes_back() {
+  review_env passed-conflict 5; queue dev ok; queue reviewer ok; queue qa pass
+  run_once; run_once; run_once
+  set_state '.pulls[0].mergeable = false'
+  run_once sync; eq "back to dev" "$(labels)" "needs-fix,points-5"
 }
 
 t_review_in_a_session() {

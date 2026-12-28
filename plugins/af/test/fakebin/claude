@@ -61,6 +61,7 @@ if [[ $role == dev ]]; then
     dirty-only) echo "edited but never committed" >feature.txt; printf 'Title\n\nbody\n' >"$outdir/pr.md"; echo "RESULT: DONE edited a file" ;;
     rename-branch) git branch -m somewhere-else; commit "feature.txt" "x $RANDOM" "feat: on another branch"
                    printf 'Title\n\nbody\n' >"$outdir/pr.md"; echo "RESULT: DONE done" ;;
+    resolve) echo "both sides" >feature.txt; git add -A; git commit -qm "merge the base branch"; echo "RESULT: DONE resolved" ;;
     hang) sleep 6; echo "still thinking" ;;
     ok|ok-protected|ok-no-prmd|ok-closes|ok-edit-project|ok-path:*|ok-link:*)
       if [[ $mode == fix ]]; then commit "feature-fix.txt" "fix $RANDOM" "fix: address review"
