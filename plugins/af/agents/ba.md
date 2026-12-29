@@ -59,7 +59,9 @@ so it has to be precise about **what the user sees and gets**, and silent about 
    - **Out of scope**: what this issue deliberately does not do.
    - **Area** (the template's dropdown values are fine) and **Estimate**: one story point value from the scale
      below, with a one-line reason in plain words, no code terms.
-   - **Dependencies**: only when the order matters ("Depends on #12", "Merge after #13"). Leave it out otherwise.
+   - **Dependencies**: only when the order matters ("Depends on #12", "Merge after #13",
+     or "Depends on owner/repo#12" for another repository). The pipeline does not start an issue before those are
+     done, so name only real blockers. Leave it out otherwise.
    There is no technical section: the developer finds the code on their own. If a technical constraint really
    changes what the person experiences, say it as an observable criterion instead.
 5. Show the drafts (with their estimates) to the user and wait for explicit confirmation before creating anything.

@@ -261,12 +261,63 @@ unbump() { add_attempt "$1" "$2" -1; }
 # Without the counter an issue could be retried for ever, so the run stops instead.
 no_counter() { log "#$1: the attempt counter could not be read or written on GitHub, stopping"; exit 1; }
 
+# ---- dependencies: "Depends on #12" / "Depends on owner/repo#12" in an issue holds it back until that work is done ---
+# The issues and pull requests an issue waits for, one owner/repo#N per line. Read from the body only, which the trusted
+# author wrote; HTML comments and code blocks do not count.
+dependencies() { # issue
+  gh api "repos/$REPO/issues/$1" </dev/null | jq -r --arg repo "$REPO" --arg self "$1" '
+    "(?:https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:issues|pull)/[0-9]+|(?:[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)?#[0-9]+)" as $ref
+    | (.body // "") | gsub("<!--.*?-->"; " "; "m") | gsub("```.*?```"; " "; "m") | gsub("[*`]"; "")
+    | [ match("(?:depends[ -]+on|blocked[ -]+by|merge[ -]+after)\\s*:?\\s*(?:[-+]\\s+)?(" + $ref + "(?:\\s*(?:,|&|and\\b|và)?\\s*(?:[-+]\\s+)?" + $ref + ")*)"; "gi")
+        | .captures[0].string | scan($ref)
+        | if startswith("#") then $repo + .
+          else sub("^https://github\\.com/(?<r>[^/]+/[^/]+)/(issues|pull)/"; "\(.r)#") end
+        | select(ascii_downcase != (($repo + "#" + $self) | ascii_downcase)) ]
+    | unique | .[]'
+}
+# done | open | dropped (closed without the work) | unreadable. A pull request counts only when it was merged.
+dep_state() { # owner/repo#N
+  local out
+  out=$(gh api "repos/${1%#*}/issues/${1##*#}" --jq '
+      if .state != "closed" then "open"
+      elif .pull_request then (if .pull_request.merged_at then "done" else "dropped" end)
+      elif .state_reason == "not_planned" or .state_reason == "duplicate" then "dropped"
+      else "done" end' </dev/null 2>/dev/null) || out=unreadable
+  echo "$out"
+}
+# "owner/repo#N state" for every dependency that is not done. Fails when the issue itself cannot be read.
+blockers() { # issue
+  local deps dep state
+  deps=$(dependencies "$1") || return 1
+  for dep in $deps; do
+    state=$(dep_state "$dep")
+    [[ $state == done ]] || echo "$dep $state"
+  done
+}
+# May the developer start on a ready issue? Waiting costs nothing and is looked at again on the next run.
+may_start() { # issue
+  local n=$1 found dep state waiting=""
+  found=$(blockers "$n") || { log "#$n: its dependencies could not be read, not started"; return 1; }
+  [[ -n $found ]] || return 0
+  while read -r dep state; do
+    if [[ $state == dropped ]]; then
+      escalate "$n" ready "it depends on $dep, which was closed without the work being done. Change or remove that line in the issue"
+      return 1
+    fi
+    waiting+="${waiting:+, }$dep ($state)"
+  done <<<"$found"
+  log "#$n: waiting for $waiting"
+  return 1
+}
+
 # Open issues (not PRs) with a label, oldest first, whose author we trust and that are not parked.
+# A `ready` issue that still waits for another one is passed over.
 next() {
   local num author
   while IFS=$'\t' read -r num author; do
-    if is_allowed "$author"; then echo "$num"; return 0; fi
-    log "skip #$num: author '$author' is not in ALLOWED_AUTHORS"
+    if ! is_allowed "$author"; then log "skip #$num: author '$author' is not in ALLOWED_AUTHORS"; continue; fi
+    if [[ $1 == ready ]] && ! may_start "$num"; then continue; fi
+    echo "$num"; return 0
   done < <(gh api --paginate "repos/$REPO/issues?state=open&labels=$1&sort=created&direction=asc&per_page=100" \
       --jq '.[] | select(.pull_request == null) | select([.labels[].name] | index("needs-human") | not) | "\(.number)\t\(.user.login)"')
   return 1
@@ -1346,11 +1397,17 @@ take_lock() {
 }
 
 status() {
-  local l
+  local l list n found
   for l in requirement ready in-progress code-review in-review needs-fix qa-passed needs-human; do
     printf '%-12s' "$l"
-    gh api --paginate "repos/$REPO/issues?state=open&labels=$l&per_page=100" \
-      --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")'
+    list=$(gh api --paginate "repos/$REPO/issues?state=open&labels=$l&per_page=100" \
+      --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")')
+    printf '%s\n' "$list"
+    [[ $l == ready ]] || continue
+    for n in $list; do
+      found=$(blockers "${n#\#}") || continue
+      [[ -z $found ]] || printf '  %s waits for %s\n' "$n" "$(awk '{printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $2}' <<<"$found")"
+    done
   done
 }
 

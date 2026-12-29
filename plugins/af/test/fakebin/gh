@@ -13,7 +13,7 @@ out() { # json [jq-expr]
 }
 issue_json() { # number -> github-shaped issue
   jq -c --argjson n "$1" '.issues[] | select(.number == $n) |
-    {number, title, body, state, node_id: ("N\(.number)"), user: {login: .user}, labels: (.labels | map({name: .})), pull_request: null}' "$S"
+    {number, title, body, state, state_reason, node_id: ("N\(.number)"), user: {login: .user}, labels: (.labels | map({name: .})), pull_request: null}' "$S"
 }
 pr_json() { # number
   local n=$1 br sha
@@ -44,6 +44,13 @@ api() {
   ep=${ep#repos/$REPO_NAME/}
   ep=${ep#'repos/{owner}/{repo}/'}
   local n sub
+  # issues of other repositories, for dependencies: state.json .others["owner/repo#N"]; unknown ones answer 404
+  if [[ $method == GET && $ep == repos/*/*/issues/* ]]; then
+    local other=${ep#repos/}; other="${other%/issues/*}#${other##*/}"
+    local found; found=$(jq -c --arg k "$other" '.others[$k] // empty' "$S")
+    [[ -n $found ]] || { echo '{"message":"Not Found"}'; exit 1; }
+    out "$found"; return
+  fi
   case "$method $ep" in
     "GET user") [[ -z ${FAKE_NOT_LOGGED_IN:-} ]] || { echo "gh: To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
                 out '{"login":"alice"}' ;;

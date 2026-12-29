@@ -62,6 +62,28 @@ For points 1 to 3, `run.sh` squash-merges the PR itself only when **all** of the
 After merging, the script closes the issue itself (`Closes #N` only works when the PR targets the repository's
 default branch). Switch the behaviour off with `AUTO_MERGE=0`; change the threshold with `AUTO_MERGE_MAX_POINTS`.
 
+## Dependencies between issues
+A `ready` issue that names another one in its **body** is not started until that work is done:
+
+```
+Depends on #12
+Blocked by acme/shop-api#7, acme/shop-web#3
+Merge after https://github.com/acme/shop-api/pull/9
+```
+
+| The named issue or pull request is | What happens |
+|---|---|
+| closed as completed, or merged | it no longer holds anything back |
+| open | the issue waits; the runner takes the next one |
+| not readable (wrong number, or the token has no access to that repository) | the issue waits |
+| closed as not planned or duplicate, or a pull request closed without merge | `needs-human` |
+
+`run.sh status` shows what waits for what. Waiting costs no attempt. Two issues that name each other wait for ever.
+"Done" means merged, not deployed. Comments, HTML comments and code blocks are not read.
+
+For another repository the token needs to read its issues: the default `GITHUB_TOKEN` of GitHub Actions cannot read
+other private repositories, and a cloud session reads only the repositories attached to it.
+
 ## Code review before QA (`REVIEW_STEP=1`)
 ```
 ready → in-progress → code-review → in-review → qa-passed
@@ -305,7 +327,7 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
   runner's logic, not that a real model follows the role files. Try it first on one small, low-risk issue and
   read the log (`.agent-state/logs/`).
 - Sequential by design (one issue at a time) to keep usage and merge conflicts predictable. Issues that depend on each
-  other should say `Depends on #N` and be approved (`ready`) in order.
+  other say so in their text (see "Dependencies between issues").
 - A crash (power loss) can leave `in-progress` on an issue: remove it and add `ready` or `needs-fix` back.
 
 ## In the cloud

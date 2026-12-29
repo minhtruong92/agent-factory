@@ -61,4 +61,4 @@ body:
     id: dependencies
     attributes:
       label: Dependencies
-      description: Only if the order matters, for example "Depends on #12" or "Merge after #13".
+      description: Only if the order matters, for example "Depends on #12" or "Depends on owner/repo#12". The pipeline waits until those are done.

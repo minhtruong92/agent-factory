@@ -1693,6 +1693,84 @@ t_doctor_reports_the_checklist() {
   run_once doctor; has "behind" "$OUTPUT" "follow checklist version 0"
 }
 
+set_body() { set_state "(.issues[] | select(.number == ${2:-1}) | .body) = $(jq -n --arg b "$1" '$b')"; }
+
+t_dependency_holds_an_issue_back() {
+  new_env dep-waits 5; queue dev ok
+  add_issue 2 points-5   # the dependency: open, not approved yet
+  set_body $'Do the thing.\n\n### Dependencies\n\nDepends on #2'
+  run_once; eq "exit code" "$RC" 0
+  eq "not started" "$(labels)" "points-5,ready"
+  eq "no agent" "$(agent_runs)" 0
+  eq "no attempt charged" "$(count dev)" 0
+  has "says why" "$OUTPUT" "#1: waiting for acme/app#2 (open)"
+  run_once status; has "status shows it" "$OUTPUT" "#1 waits for acme/app#2 (open)"
+  set_state '(.issues[] | select(.number == 2)) |= (.state = "closed" | .state_reason = "completed")'
+  run_once; eq "started once the dependency is done" "$(labels)" "in-review,points-5"
+}
+
+t_dependency_in_another_repository() {
+  new_env dep-cross 5; queue dev ok
+  set_body $'**Depends on:**\n- acme/api#7\n- https://github.com/acme/web/pull/9'
+  set_state '.others = {"acme/api#7": {state: "open"}, "acme/web#9": {state: "closed", pull_request: {merged_at: "2026-01-01T00:00:00Z"}}}'
+  run_once; eq "not started" "$(labels)" "points-5,ready"
+  has "the open one is named" "$OUTPUT" "waiting for acme/api#7 (open)"
+  hasnt "the merged one is not" "$OUTPUT" "acme/web#9"
+  set_state '.others["acme/api#7"] = {state: "closed", state_reason: "completed"}'
+  run_once; eq "started" "$(labels)" "in-review,points-5"
+}
+
+t_dependency_that_cannot_be_read_waits() {
+  new_env dep-unreadable 5; queue dev ok
+  set_body 'Blocked by acme/secret#3'
+  run_once
+  eq "not started" "$(labels)" "points-5,ready"
+  has "says why" "$OUTPUT" "acme/secret#3 (unreadable)"
+}
+
+t_dropped_dependency_needs_a_human() {
+  local reason
+  for reason in not_planned duplicate; do
+    new_env "dep-$reason" 5; queue dev ok
+    set_body 'Depends on acme/api#7'
+    set_state ".others = {\"acme/api#7\": {state: \"closed\", state_reason: \"$reason\"}}"
+    run_once
+    eq "$reason: parked" "$(labels)" "needs-human,points-5"
+    has "$reason: comment" "$(comments)" "acme/api#7, which was closed without the work being done"
+    eq "$reason: no agent" "$(agent_runs)" 0
+  done
+  new_env dep-pr-closed 5; queue dev ok
+  set_body 'Merge after acme/api#8'
+  set_state '.others = {"acme/api#8": {state: "closed", pull_request: {merged_at: null}}}'
+  run_once; eq "unmerged pull request: parked" "$(labels)" "needs-human,points-5"
+}
+
+t_a_waiting_issue_does_not_hold_up_the_queue() {
+  new_env dep-queue 5; queue dev ok
+  add_issue 2 ready points-5
+  set_body 'Depends on #2'
+  run_once
+  eq "the older one waits" "$(labels 1)" "points-5,ready"
+  eq "the newer one is done" "$(labels 2)" "in-review,points-5"
+}
+
+t_only_real_dependency_lines_count() {
+  new_env dep-text 5; queue dev ok
+  set_body $'The total depends on the number of items, see #2.\n<!-- Depends on #2 -->\n```\nDepends on #2\n```\nDepends on #1'
+  add_issue 2 points-5
+  run_once
+  eq "nothing holds it back" "$(labels)" "in-review,points-5"
+}
+
+t_session_mode_skips_a_waiting_issue() {
+  new_env dep-session 5
+  set_body 'Depends on acme/api#7'
+  set_state '.others = {"acme/api#7": {state: "open"}}'
+  run_once next
+  has "idle" "$OUTPUT" "ACTION=idle"
+  eq "untouched" "$(labels)" "points-5,ready"
+}
+
 for TEST_CLI in $CLIS; do
   export AGENT_CLI=$TEST_CLI   # wins over .agents/config, so every scenario runs on this CLI
   mkdir -p "$ROOT_TMP/$TEST_CLI"
