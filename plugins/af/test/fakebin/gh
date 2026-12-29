@@ -13,7 +13,7 @@ out() { # json [jq-expr]
 }
 issue_json() { # number -> github-shaped issue
   jq -c --argjson n "$1" '.issues[] | select(.number == $n) |
-    {number, title, body, state, node_id: ("N\(.number)"), user: {login: .user}, labels: (.labels | map({name: .})), pull_request: null}' "$S"
+    {number, title, body, state, state_reason, node_id: ("N\(.number)"), user: {login: .user}, labels: (.labels | map({name: .})), pull_request: null}' "$S"
 }
 pr_json() { # number
   local n=$1 br sha
@@ -66,7 +66,10 @@ api() {
     "GET issues/"*)
       n=${ep#issues/}; sub=""
       if [[ $n == */* ]]; then sub=${n#*/}; n=${n%%/*}; fi
-      if [[ -z $sub ]]; then out "$(issue_json "$n")"
+      if [[ -z $sub ]]; then
+        local one; one=$(issue_json "$n")
+        [[ -n $one ]] || { echo '{"message":"Not Found"}'; exit 1; }
+        out "$one"
       elif [[ $sub == comments ]]; then
         [[ -z ${FAKE_COMMENTS_FAIL:-} ]] || { echo '{"message":"Server Error"}'; exit 1; }
         out "$(jq -c --argjson n "$n" '[.comments[] | select(.issue == $n) | {id, body, created_at, user: {login: .user}}]' "$S")"

@@ -304,9 +304,21 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
   silent/blocked agents, usage limit, attempt cap, config handling, QA touching non-test files, ...). That proves the
   runner's logic, not that a real model follows the role files. Try it first on one small, low-risk issue and
   read the log (`.agent-state/logs/`).
-- Sequential by design (one issue at a time) to keep usage and merge conflicts predictable. Issues that depend on each
-  other should say `Depends on #N` and be approved (`ready`) in order.
+- Sequential by design (one issue at a time) to keep usage and merge conflicts predictable. For the order of issues
+  that depend on each other, see [Order of issues](#order-of-issues).
 - A crash (power loss) can leave `in-progress` on an issue: remove it and add `ready` or `needs-fix` back.
+
+## Order of issues
+Write `Depends on #N` in an issue (`Blocked by #N` and `Merge after #N` work too, also as a list: `Depends on #3, #4`).
+The runner then leaves that `ready` issue alone until `#N` is closed as done, or, when `#N` is a pull request, merged.
+Everything else is taken oldest first, so you can approve all parts of a split at once.
+
+- A dependency that needs a human merge holds back the issues after it until you merge it.
+- A dependency closed as *not planned* or as a duplicate, or a pull request closed without a merge, sends the waiting
+  issue to `needs-human`.
+- `run.sh status` lists what is waiting for what. Issues that depend on each other in a circle wait for ever: remove
+  one of the lines.
+- Only new work is held back. A fix, review or QA run of an existing pull request is not.
 
 ## In the cloud
 Claude Code cloud sessions run `/af:run`, also on a schedule; GitHub Actions runs the terminal loop unattended with

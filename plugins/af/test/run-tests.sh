@@ -1693,6 +1693,68 @@ t_doctor_reports_the_checklist() {
   run_once doctor; has "behind" "$OUTPUT" "follow checklist version 0"
 }
 
+body_of() { # issue text
+  jq --argjson n "$1" --arg b "$2" '(.issues[] | select(.number == $n) | .body) = $b' "$FAKE/state.json" >"$FAKE/s" && mv "$FAKE/s" "$FAKE/state.json"
+}
+close_as() { # issue state_reason
+  jq --argjson n "$1" --arg r "$2" '(.issues[] | select(.number == $n)) |= (.state = "closed" | .state_reason = $r)' \
+    "$FAKE/state.json" >"$FAKE/s" && mv "$FAKE/s" "$FAKE/state.json"
+}
+
+t_dependency_is_built_first() {
+  new_env depends-order 2; add_issue 2 ready points-2; body_of 1 $'### Dependencies\n\nDepends on #2'
+  queue dev ok ok; queue qa pass pass
+  run_once
+  eq "the newer issue goes first" "$(labels 2)" "in-review,points-2"
+  eq "the older one waits" "$(labels)" "points-2,ready"
+  has "says why" "$OUTPUT" "skip #1: it waits for #2"
+  run_once status; has "status lists it" "$OUTPUT" "#1 waits for #2"
+  run_once loop
+  eq "both merged in one run" "$(merged)" 2
+  eq "dependent issue done too" "$(istate)" closed
+}
+
+t_dependency_not_merged_holds_the_issue() {
+  new_env depends-unmerged 2; add_issue 2 qa-passed points-5; body_of 1 "Blocked by #2"
+  run_once
+  eq "not started" "$(labels)" "points-2,ready"
+  eq "no agent ran" "$(agent_runs)" 0
+  close_as 2 completed; queue dev ok; run_once
+  eq "started once it is done" "$(labels)" "in-review,points-2"
+}
+
+t_dependency_closed_as_not_planned_needs_a_human() {
+  new_env depends-dead 2; add_issue 2; body_of 1 "Depends on #2"; close_as 2 not_planned
+  run_once
+  eq "parked" "$(labels)" "needs-human,points-2"
+  has "says why" "$(comments)" "closed without being done"
+}
+
+t_every_way_of_writing_a_dependency_counts() {
+  local text
+  new_env depends-forms 2; add_issue 2; add_issue 3; close_as 2 completed
+  for text in "Depends on #2, #3" "Depends on #2 and #3" "**Depends on:** issue #3" "- merge after #3" "BLOCKED BY #2, and #3"; do
+    body_of 1 "$text"; run_once
+    eq "'$text' holds the issue" "$(labels)" "points-2,ready"
+  done
+  close_as 3 completed; body_of 1 $'See #9. <!-- Depends on #9 -->\nDepends on #1, #2 and #3'; queue dev ok; run_once
+  eq "mentions, comments and itself do not count" "$(labels)" "in-review,points-2"
+}
+
+t_unreadable_dependency_holds_the_issue() {
+  new_env depends-unknown 2; body_of 1 "Depends on #77"
+  run_once
+  eq "not started" "$(labels)" "points-2,ready"
+  has "says why" "$OUTPUT" "could not be read"
+}
+
+t_session_next_keeps_the_order() {
+  new_env depends-session 2; add_issue 2 ready points-2; body_of 1 "Depends on #2"
+  run_once next
+  has "hands out the dependency" "$OUTPUT" "ISSUE=2"
+  hasnt "not the dependent one" "$OUTPUT" "ISSUE=1"
+}
+
 for TEST_CLI in $CLIS; do
   export AGENT_CLI=$TEST_CLI   # wins over .agents/config, so every scenario runs on this CLI
   mkdir -p "$ROOT_TMP/$TEST_CLI"
