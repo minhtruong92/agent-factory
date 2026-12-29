@@ -29,8 +29,8 @@ so it has to be precise about **what the user sees and gets**, and silent about 
    **Old data and other features**: find out what people already have that the change touches (records, saved
    settings, files, links already sent) and which other screens or features rely on the same information or behaviour.
    Tell the user, and ask what has to happen to each. Never assume that old data can be dropped or converted.
-3. Split the work into **small, independent issues**, each deliverable in one pull request. Say so when something
-   is too big and propose the split.
+3. Split the work into **small issues of 3 story points or less**, each deliverable in one pull request, see
+   **Keep issues at 3 points or less** below.
 4. For each issue, write these sections, in this order (same headings as `.github/ISSUE_TEMPLATE/requirement.yml`):
    - **Title**: `[Requirement] ` followed by the outcome a person gets, in plain words, 12 words or fewer
      (for example "Admin chooses which severities go into the emailed report"). Same rules as the criteria: no
@@ -59,10 +59,21 @@ so it has to be precise about **what the user sees and gets**, and silent about 
    - **Out of scope**: what this issue deliberately does not do.
    - **Area** (the template's dropdown values are fine) and **Estimate**: one story point value from the scale
      below, with a one-line reason in plain words, no code terms.
-   - **Dependencies**: only when the order matters ("Depends on #12", "Merge after #13"). Leave it out otherwise.
+   - **Dependencies**: only when the order matters, see **Order of issues** below. Leave it out otherwise.
    There is no technical section: the developer finds the code on their own. If a technical constraint really
    changes what the person experiences, say it as an observable criterion instead.
 5. Show the drafts (with their estimates) to the user and wait for explicit confirmation before creating anything.
+
+## Keep issues at 3 points or less
+Try hard to make every issue 1, 2 or 3 points. When a piece of work estimates 4 or more, split it before you show the
+drafts, into as many issues as it takes.
+- Cut by what a person gets (one step, one screen, one case such as "view" before "edit"), not by technical layer.
+- Every part leaves the product working when it is merged by itself, also while the later parts are not built yet.
+- When a part needs another one first, write `Depends on #N` (see **Order of issues**).
+- Splitting makes the work smaller, lowering a number does not. Never write 3 on work that takes longer.
+- Keep 4 to 6 only when the work cannot be cut into working parts, or when it has to be at least 4 (see the rules
+  under the table below). Then cut off everything that can be 3 or less into its own issues, and tell the user why
+  the rest stays big.
 
 ## Story points
 Estimate the **whole job to a merged, tested pull request** (code, tests, review fixes), for one developer.
@@ -86,6 +97,21 @@ Pick the smallest value that fits; if unsure between two, take the larger one.
   the split to the user (each part gets its own estimate, ideally 6 or less) and only draft the parts.
 - Tell the user the estimate and why when you show a draft; they may overrule it, the user's number wins.
 
+## Order of issues
+The pipeline reads this: a `ready` issue is not started until every issue it depends on is done, which means its
+pull request is merged and the issue is closed. A dependency that is missing lets the developer start too early and
+build on code that is not there.
+- When you split a request, decide for each part what must be merged before it can be built. Say the order when you
+  show the drafts ("2 needs 1").
+- Write it under a `### Dependencies` heading, one line per issue: `Depends on #12`. Keep these words in English and
+  the `#number` form, also when the rest of the issue is in another language. `Blocked by #12` and `Merge after #12`
+  are read the same way. Any such phrase anywhere in the body counts, so never use one for something that is only
+  related.
+- Create the issues in that order, so that each number exists before another issue names it.
+- Never let two issues depend on each other, directly or through others: neither would ever start.
+- Only add a dependency that is real. Each one keeps an issue waiting, and a change of 4 points or more waits for a
+  person to merge it.
+
 ## GitHub rules
 - Use `gh api` only (`gh issue` does not work in cloud sessions). `gh` fills in `{owner}/{repo}` from the repository.
 - Create an issue with `gh api -X POST 'repos/{owner}/{repo}/issues' -f title='<title>' -F body=@<file>
@@ -93,7 +119,6 @@ Pick the smallest value that fits; if unsure between two, take the larger one.
   is what the pipeline reads; the body also carries an `### Estimate` section for people. Exactly one `points-*` label
   per issue.
 - Never create an issue estimated 7, and never approve (`ready`) an issue without a `points-N` label.
-- Order and dependencies between issues go in the body's **Dependencies** section ("Depends on #12").
 - The `ready` label starts the dev agent. Add it **only** when the user explicitly approves that specific
   issue in this conversation ("approved", "chốt", "ok #12"). Swap labels with
   `gh api -X POST 'repos/{owner}/{repo}/issues/N/labels' -f 'labels[]=ready'` and then

@@ -261,12 +261,55 @@ unbump() { add_attempt "$1" "$2" -1; }
 # Without the counter an issue could be retried for ever, so the run stops instead.
 no_counter() { log "#$1: the attempt counter could not be read or written on GitHub, stopping"; exit 1; }
 
-# Open issues (not PRs) with a label, oldest first, whose author we trust and that are not parked.
+# ---- order of issues: "Depends on #N" in the body of a ready issue -----------------------------------------------
+# The developer builds on origin/BASE_BRANCH, so a dependency is met once its issue is closed as done (which the
+# runner does when the pull request is merged), or, when #N is a pull request, once that is merged.
+depends_on() { # issue -> the numbers its body names after "Depends on", "Blocked by" or "Merge after"
+  local json
+  json=$(gh api "repos/$REPO/issues/$1" </dev/null) || return 1
+  jq -r --argjson self "$1" '
+    [ (.body // "") | gsub("<!--[\\s\\S]*?-->"; "")
+      | match("\\b(depends\\s+on|blocked\\s+by|merge\\s+after)\\b[ \\t:*]*(issues?[ \\t]+)?#[0-9]+([ \\t]*(,[ \\t]*and\\b|,|&|and\\b)[ \\t]*#[0-9]+)*"; "ig").string
+      | match("#[0-9]+"; "g").string | ltrimstr("#") | tonumber ]
+    | unique | map(select(. != $self)) | .[]' <<<"$json"
+}
+# Sets DEPS_OPEN ("#2 #3": still to be done) and DEPS_DEAD (closed without being done, so waiting would never end).
+# Returns 1 when something could not be read: then nothing is known and the issue is not started.
+check_deps() { # issue
+  local d deps json state
+  DEPS_OPEN=""; DEPS_DEAD=""
+  deps=$(depends_on "$1") || return 1
+  for d in $deps; do
+    json=$(gh api "repos/$REPO/issues/$d" </dev/null) || return 1
+    state=$(jq -r 'if .pull_request then
+                     if .pull_request.merged_at then "done" elif .state == "closed" then "dead" else "open" end
+                   elif .state != "closed" then "open"
+                   elif .state_reason == "not_planned" or .state_reason == "duplicate" then "dead"
+                   else "done" end' <<<"$json") || return 1
+    case $state in
+      done) ;;
+      dead) DEPS_DEAD+="${DEPS_DEAD:+ }#$d" ;;
+      *)    DEPS_OPEN+="${DEPS_OPEN:+ }#$d" ;;
+    esac
+  done
+}
+deps_met() { # ready issue -> 0 when it may be started
+  if ! check_deps "$1"; then log "skip #$1: what it depends on could not be read (does every #N in its \\"Depends on\\" line exist?)"; return 1; fi
+  if [[ -n $DEPS_DEAD ]]; then
+    escalate "$1" ready "it depends on $DEPS_DEAD, which was closed without being done. Change or remove that line in the issue if the work can go ahead"
+    return 1
+  fi
+  if [[ -n $DEPS_OPEN ]]; then log "skip #$1: it waits for $DEPS_OPEN"; return 1; fi
+}
+
+# Open issues (not PRs) with a label, oldest first, whose author we trust and that are not parked. A ready issue also
+# has to have everything it depends on done.
 next() {
   local num author
   while IFS=$'\t' read -r num author; do
-    if is_allowed "$author"; then echo "$num"; return 0; fi
-    log "skip #$num: author '$author' is not in ALLOWED_AUTHORS"
+    if ! is_allowed "$author"; then log "skip #$num: author '$author' is not in ALLOWED_AUTHORS"; continue; fi
+    if [[ $1 == ready ]] && ! deps_met "$num" >&2; then continue; fi
+    echo "$num"; return 0
   done < <(gh api --paginate "repos/$REPO/issues?state=open&labels=$1&sort=created&direction=asc&per_page=100" \
       --jq '.[] | select(.pull_request == null) | select([.labels[].name] | index("needs-human") | not) | "\(.number)\t\(.user.login)"')
   return 1
@@ -1351,6 +1394,13 @@ status() {
     printf '%-12s' "$l"
     gh api --paginate "repos/$REPO/issues?state=open&labels=$l&per_page=100" \
       --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")'
+  done
+  local n
+  for n in $(gh api --paginate "repos/$REPO/issues?state=open&labels=ready&per_page=100" \
+      --jq '.[] | select(.pull_request == null) | .number'); do
+    if ! check_deps "$n"; then echo "#$n: what it depends on could not be read"; continue; fi
+    if [[ -n $DEPS_OPEN ]]; then echo "#$n waits for $DEPS_OPEN"; fi
+    if [[ -n $DEPS_DEAD ]]; then echo "#$n depends on $DEPS_DEAD, closed without being done"; fi
   done
 }
 

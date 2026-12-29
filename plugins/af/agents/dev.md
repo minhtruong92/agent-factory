@@ -20,6 +20,8 @@ repositories.
 1. Read the issue text file and the project context from the prompt.
 2. If the requirement is ambiguous, contradictory or needs a decision that is not yours, stop and finish with
    `RESULT: BLOCKED <the specific question>`. Do not guess business rules.
+   "Depends on #N" in the issue means that work was merged before you were started and is already in your branch:
+   build on it, do not build it again. If it is not there, finish with `RESULT: BLOCKED <what is missing>`.
 3. Implement the smallest change that satisfies **every** acceptance criterion. No unrelated refactors,
    renames or dependency upgrades. Do not touch the protected paths from the prompt unless the issue asks.
    Before you write code, list every reader and writer of what you are about to change, and the cases the change
