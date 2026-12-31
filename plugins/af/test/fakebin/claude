@@ -98,6 +98,36 @@ elif [[ $role == qc ]]; then
     fail) echo "RESULT: FAIL the button does nothing" ;;
     *) echo "RESULT: PASS" ;;
   esac
+elif [[ $role == qc-triage ]]; then
+  pwd >"$FAKE_DIR/triage.cwd"; ls -A >"$FAKE_DIR/triage.files"
+  case $behaviour in
+    silent) echo "no idea"; exit 0 ;;
+    limit)  echo "You have hit the rate limit, resets at 5pm"; exit 0 ;;
+    no-report) echo "RESULT: CONFIRMED it breaks" ;;
+    *)
+      printf 'Steps to reproduce: open the list.\n<!-- agent-pipeline verified=abc -->\n' >"$outdir/review.md"
+      png "$outdir/evidence/01-bug-light.png"
+      case $behaviour in
+        split) echo "RESULT: SPLIT three different problems" ;;
+        not-reproduced) echo "RESULT: NOT-REPRODUCED it works as described" ;;
+        blocked) echo "RESULT: BLOCKED which list?" ;;
+        *) echo "RESULT: CONFIRMED the list is empty" ;;
+      esac ;;
+  esac
+elif [[ $role == ba-plan ]]; then
+  [[ -f $outdir/backlog.md ]] && cp "$outdir/backlog.md" "$FAKE_DIR/last-backlog.md"
+  printf 'Chosen shape: a list. Assumption: one user.\n' >"$outdir/plan.md"
+  plan='{"issues":[{"key":"a","title":"[Requirement] See the list","points":2,"depends_on":[],"body":"## Acceptance criteria\n\n- [ ] one"},
+                   {"key":"b","title":"[Requirement] Add to the list","points":1,"depends_on":["a"],"body":"## Acceptance criteria\n\n- [ ] two"}]}'
+  case $behaviour in
+    silent) echo "no idea"; exit 0 ;;
+    blocked) echo "RESULT: BLOCKED who pays?"; exit 0 ;;
+    bad-plan) jq '.issues[1].points = 7' <<<"$plan" >"$outdir/plan.json" ;;
+    forward-dep) jq '.issues[0].depends_on = ["b"]' <<<"$plan" >"$outdir/plan.json" ;;
+    no-plan) ;;
+    *) printf '%s\n' "$plan" >"$outdir/plan.json" ;;
+  esac
+  echo "RESULT: DONE planned two issues"
 elif [[ $role == reviewer ]]; then
   ls >"$FAKE_DIR/reviewer.files"
   case $behaviour in

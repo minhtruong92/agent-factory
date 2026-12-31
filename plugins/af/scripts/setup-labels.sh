@@ -11,6 +11,10 @@ label() { # name color description
   echo "ok  $1"
 }
 
+label need-ba      006b75 "BA agent: explore this idea and plan it into issues"
+label need-qc      006b75 "QC agent: investigate on the base branch before any development"
+label epic         c5def5 "An idea split into issues; closed when they are done (set by run.sh)"
+label autopilot    5319e7 "Explore-and-build: also merge without CI and merge qa-env/ changes (needs REVIEW_STEP=1)"
 label requirement  0e8a16 "Drafted by the BA agent, waiting for your approval"
 label ready        1d76db "Approved: the dev agent may start"
 label in-progress  fbca04 "Dev agent is working on it (set by run.sh)"

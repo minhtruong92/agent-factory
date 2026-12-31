@@ -17,6 +17,8 @@ you + BA agent  ──▶  Dev agent  ──▶  Reviewer  ──▶  QA agent  
 You describe what you want to the BA agent and approve the issues it drafts. A runner script then lets a Dev agent
 implement each approved issue and a QA agent verify it, as sub-agents of your session (`/af:run`) or as separate CLI
 processes (`run.sh`). The runner is what writes to GitHub: it pushes, opens the pull request and decides the merge.
+Work can also start elsewhere: label an issue `need-qc` to have QC investigate it first, or `need-ba` to have the BA
+split a raw idea into issues. `/af:ba explore-and-build <idea>` does the whole way without questions.
 See [the full description](plugins/af/docs/pipeline.md).
 
 ## Requirements

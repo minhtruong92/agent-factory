@@ -1,6 +1,6 @@
 ---
 name: run
-description: Work through the GitHub issues of the current repository until none is waiting - each one goes to a developer, reviewer or QA sub-agent of this session, and the runner publishes the result. Use when the user asks to process the issues or to start the pipeline.
+description: Work through the GitHub issues of the current repository until none is waiting - each one goes to a developer, reviewer, QA, QC or BA sub-agent of this session, and the runner publishes the result. Use when the user asks to process the issues or to start the pipeline.
 argument-hint: "[once] [max number of jobs]"
 ---
 
@@ -30,8 +30,9 @@ itself.
    1. Run `<runner> next`. It prints `ACTION=`:
       - `idle`: nothing is waiting. Leave the loop.
       - `busy`: another session is working on an issue. Leave the loop and say so.
-      - `dev`, `review` or `qa`: a job, with `AGENT`, `ISSUE`, `DIR`, `ROLE_FILE` and `PROMPT_FILE`.
-   2. Start **one new sub-agent** for the job, with the agent type `af:` plus the `AGENT` value (`af:dev`, `af:reviewer`, `af:qa` or `af:qc`)
+      - `dev`, `review`, `qa`, `triage` (QC on a `need-qc` issue) or `ba` (planning a `need-ba` issue): a job, with
+        `AGENT`, `ISSUE`, `DIR`, `ROLE_FILE` and `PROMPT_FILE`.
+   2. Start **one new sub-agent** for the job, with the agent type `af:` plus the `AGENT` value (`af:dev`, `af:reviewer`, `af:qa`, `af:qc`, `af:qc-triage` or `af:ba-plan`)
       if your tool list has it and a general one otherwise. Its task, with the paths filled in: "Read ROLE_FILE and then PROMPT_FILE, and follow them.
       Work only inside DIR." Give it nothing else, and wait for it to finish. A review or QA sub-agent is always a
       new one: it must not have seen how the code was written.

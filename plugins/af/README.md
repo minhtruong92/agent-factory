@@ -9,10 +9,10 @@ What the plugin gives you:
 
 | Part | What it is |
 |---|---|
-| `agents/ba.md`, `dev.md`, `reviewer.md`, `qa.md`, `qc.md` | The roles (`reviewer` reads the code before QA; `qc` is QA without the source code). Nothing in them names a language, framework or branch. |
+| `agents/ba.md`, `dev.md`, `reviewer.md`, `qa.md`, `qc.md`, `qc-triage.md`, `ba-plan.md` | The roles (`reviewer` reads the code before QA; `qc` is QA without the source code; `qc-triage` takes `need-qc` issues, `ba-plan` takes `need-ba` issues). Nothing in them names a language, framework or branch. |
 | `scripts/run.sh` | The runner: owns labels, pushes, pull requests, QA reviews, screenshots, merging of small green PRs. |
 | `scripts/init.sh`, skill `/af:init` | Sets the pipeline up in any repository (Go, Node, Python or generic presets). |
-| skill `/af:ba` | The BA agent inside the current conversation, also in a cloud session. |
+| skill `/af:ba` | The BA agent inside the current conversation, also in a cloud session. `/af:ba explore-and-build <idea>` asks nothing and builds the idea to the end. |
 | skill `/af:checks` | Sets up or upgrades the project's build, lint, test and security checks against `templates/checklist.md`, then opens a pull request. |
 | skill `/af:run` | The current session gives each job to a dev or QA **sub-agent** until no issue is left (at most 200 jobs). No extra CLI or login. |
 | skill `/af:doctor`, `run.sh doctor`, `run.sh selftest` | Checks before running: tools, logins, branch, labels, and what the real agent CLI is allowed to do. |
@@ -71,6 +71,18 @@ scripts/agents/run.sh                 # the loop: dev, QA, auto-merge of 1-3 poi
 scripts/agents/run.sh status | once | sync | reset N | selftest
 ```
 
+## Where work can start
+
+| You do | What happens |
+|---|---|
+| Label an issue `ready` | dev → review → QA |
+| Label an issue `need-qc` | QC investigates on the base branch first, then `ready`, `need-ba` or `needs-human` |
+| Label an issue `need-ba` | the BA splits the idea into `ready` issues, which are built in order |
+| `/af:ba explore-and-build <idea>` | `need-ba` on autopilot, run to the end |
+
+A project set up earlier only needs the new labels: `scripts/agents/run.sh labels`. Details and what autopilot merges
+without you: [`docs/pipeline.md`](docs/pipeline.md#start-with-qc-need-qc).
+
 ## QA with or without the source code
 
 `QA_MODE` in `.agents/config`. `init` writes `blackbox`: the developer keeps `qa-env/` (start, stop, how to use), the
@@ -112,7 +124,7 @@ The second one is stricter. Use it where an agent must not be able to reach GitH
 ## Layout
 
 ```
-.claude-plugin/plugin.json   manifest             agents/    ba, dev, qa, qc
+.claude-plugin/plugin.json   manifest             agents/    ba, ba-plan, dev, reviewer, qa, qc, qc-triage
 scripts/run.sh               the runner           skills/    init, doctor, ba, run
 scripts/init.sh              project setup        templates/ presets, project.md, GitHub templates, launcher, workflow
 scripts/setup-labels.sh      (via run.sh labels)  test/      run-tests.sh, fakebin/, fixtures/

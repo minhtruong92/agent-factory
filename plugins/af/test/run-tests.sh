@@ -1227,7 +1227,7 @@ t_agents_and_skills_are_wellformed() {
     eq "skill $n: name matches the folder" "$(sed -n 's/^name: *//p' "$f" | head -1)" "$n"
     check "skill $n: has a description" grep -q '^description: ' "$f"
   done
-  check "five roles shipped" test "$(ls "$SRC"/agents/*.md | wc -l | tr -d ' ')" = 5
+  check "seven roles shipped" test "$(ls "$SRC"/agents/*.md | wc -l | tr -d ' ')" = 7
 }
 
 t_roles_and_skills_name_no_project() {
@@ -1753,6 +1753,163 @@ t_session_next_keeps_the_order() {
   run_once next
   has "hands out the dependency" "$OUTPUT" "ISSUE=2"
   hasnt "not the dependent one" "$OUTPUT" "ISSUE=1"
+}
+
+# ---- need-qc: QC looks at the base branch before anyone develops ------------------------------------------------
+idea_env() { # name label  -> issue #1 carries only that label
+  new_env "$1" 5; set_state ".issues[0].labels = [\"$2\"]"
+}
+
+t_need_qc_confirmed_goes_to_dev_with_the_report() {
+  idea_env qc-confirmed need-qc; queue qc-triage ok; queue dev ok
+  run_once
+  eq "ready for dev" "$(labels)" "ready"
+  has "report posted" "$(comments)" "Steps to reproduce"
+  hasnt "no forged mark" "$(comments)" "<!-- agent-pipeline verified=abc"
+  has "evidence has no PR" "$(comments)" "QA evidence for this issue"
+  eq "nothing pushed" "$(prs)" 0
+  check "no worktree left" test ! -e "$REPO_DIR/.worktrees/issue-1"
+  run_once
+  has "dev reads the report" "$(cat "$FAKE/last-issue.md")" "Steps to reproduce"
+  eq "built" "$(labels)" "in-review"
+}
+
+t_need_qc_other_results() {
+  local r
+  for r in "not-reproduced:needs-human" "blocked:needs-human" "split:need-ba" "no-report:need-qc" "silent:need-qc"; do
+    idea_env "qc-${r%%:*}" need-qc; queue qc-triage "${r%%:*}"
+    run_once; eq "${r%%:*}" "$(labels)" "${r#*:}"
+    eq "${r%%:*}: counted" "$(count triage)" 1
+  done
+}
+
+t_need_qc_comes_before_ready() {
+  idea_env qc-first need-qc; set_state '.issues[0].labels += ["ready"]'; queue qc-triage ok
+  run_once; eq "QC first" "$(labels)" "ready"
+  eq "only QC ran" "$(agent_runs)" 1
+}
+
+t_need_qc_gives_up() {
+  idea_env qc-cap need-qc; EXTRA_ENV=(MAX_ATTEMPTS=1); queue qc-triage silent
+  run_once; run_once
+  eq "parked" "$(labels)" "needs-human"
+}
+
+t_need_qc_usage_limit_is_not_counted() {
+  idea_env qc-limit need-qc; queue qc-triage limit
+  run_once; eq "exit code" "$RC" 75
+  eq "stays" "$(labels)" "need-qc"
+  eq "not counted" "$(count triage)" 0
+}
+
+t_need_qc_blackbox_has_no_source() {
+  idea_env qc-blackbox need-qc; EXTRA_ENV=(QA_MODE=blackbox); queue qc-triage ok
+  ( cd "$REPO_DIR" && mkdir qa-env && echo 'exit 0' >qa-env/up.sh && echo 'Use the app.' >qa-env/README.md \
+      && git add -A && git commit -qm qa-env && git push -q origin main )
+  run_once; eq "confirmed" "$(labels)" "ready"
+  hasnt "no source in its folder" "$(cat "$FAKE/triage.files")" "README.md"
+  has "outside the clone" "$(cat "$FAKE/triage.cwd")" "af-qc-issue-1"
+  check "folder removed" test ! -e "$(cat "$FAKE/triage.cwd")"
+}
+
+t_need_qc_blackbox_without_an_environment() {
+  idea_env qc-no-env need-qc; EXTRA_ENV=(QA_MODE=blackbox)
+  run_once; eq "parked" "$(labels)" "needs-human"
+  has "says why" "$(comments)" "has to be on the base branch"
+  eq "no agent ran" "$(agent_runs)" 0
+}
+
+# ---- need-ba: the BA plans, the runner creates the issues ------------------------------------------------------
+t_need_ba_creates_ready_issues_in_order() {
+  idea_env ba-plan need-ba; queue ba-plan ok
+  run_once
+  eq "the idea is an epic" "$(labels)" "epic"
+  eq "first part" "$(labels 2)" "points-2,ready"
+  eq "second part" "$(labels 3)" "points-1,ready"
+  has "dependency by number" "$(jq -r '.issues[] | select(.number == 3) | .body' "$FAKE/state.json")" "Depends on #2"
+  has "plan on the idea" "$(comments)" "Assumption: one user"
+  has "children recorded" "$(comments)" "agent-pipeline children=2,3"
+  has "BA sees the backlog" "$(cat "$FAKE/last-backlog.md")" "#1 [open]"
+}
+
+t_need_ba_bad_plans_create_nothing() {
+  local b
+  for b in bad-plan forward-dep no-plan silent; do
+    idea_env "ba-$b" need-ba; queue ba-plan "$b"
+    run_once
+    eq "$b: stays" "$(labels)" "need-ba"
+    eq "$b: no issue created" "$(jq '.issues | length' "$FAKE/state.json")" 1
+  done
+  idea_env ba-blocked need-ba; queue ba-plan blocked; run_once
+  eq "blocked" "$(labels)" "needs-human"
+  has "question" "$(comments)" "who pays?"
+}
+
+t_need_ba_reuses_issues_of_a_run_that_stopped() {
+  idea_env ba-again need-ba; queue ba-plan ok
+  add_issue 2 points-2; body_of 2 'x <!-- af-child parent=1 key=a -->'
+  run_once
+  eq "only the missing one" "$(jq '.issues | length' "$FAKE/state.json")" 3
+  has "it depends on the old one" "$(jq -r '.issues[] | select(.number == 3) | .body' "$FAKE/state.json")" "Depends on #2"
+}
+
+t_need_ba_waits_for_work_in_flight() {
+  idea_env ba-last need-ba; add_issue 2 ready points-2; queue dev ok
+  run_once; eq "dev first" "$(labels 2)" "in-review,points-2"
+}
+
+t_explore_and_build_runs_to_the_end() {
+  idea_env autopilot need-ba; set_state '.issues[0].labels += ["autopilot"]'
+  EXTRA_ENV=(REVIEW_STEP=1 FAKE_CI=none); queue ba-plan ok; queue dev ok "ok-path:second.txt"; queue reviewer ok ok; queue qa pass pass
+  run_once loop
+  eq "both merged" "$(merged)" 2
+  eq "epic closed" "$(istate)" closed
+  has "autopilot goes to the parts" "$(labels 2)" "autopilot"
+  has "says there is no CI" "$(comments 2)" "has no CI"
+}
+
+t_without_autopilot_no_ci_is_not_merged() {
+  new_env no-ci 2; EXTRA_ENV=(REVIEW_STEP=1 FAKE_CI=none); queue dev ok; queue reviewer ok; queue qa pass
+  run_once; run_once; run_once
+  eq "left for a human" "$(labels)" "points-2,qa-passed"
+}
+
+t_autopilot_keeps_the_other_gates() {
+  local c
+  for c in "REVIEW_STEP=0 FAKE_CI=none ok" "REVIEW_STEP=1 FAKE_CI=failure ok" "REVIEW_STEP=1 FAKE_CI=none ok-protected"; do
+    set -- $c
+    new_env "autopilot-gate-$1-$2-$3" 2; set_state '.issues[0].labels += ["autopilot"]'
+    EXTRA_ENV=("$1" "$2"); queue dev "$3"; queue reviewer ok; queue qa pass
+    run_once loop
+    eq "$c: not merged" "$(merged)" 0
+  done
+}
+
+t_session_hands_out_the_new_jobs() {
+  idea_env session-ba need-ba; queue ba-plan ok
+  run_once next
+  eq "a planning job" "$(job ACTION)" ba
+  eq "agent" "$(job AGENT)" ba-plan
+  run_once abort 1; eq "given back" "$(labels)" "need-ba"
+  eq "not counted" "$(count ba)" 0
+  idea_env session-qc need-qc
+  run_once next
+  eq "a triage job" "$(job ACTION)" triage
+  eq "agent" "$(job AGENT)" qc-triage
+  has "taken" "$(labels)" "in-progress"
+  printf 'seen it\n' >"$(dirname "$(job PROMPT_FILE)")/review.md"
+  run_once finish 1 "RESULT: CONFIRMED it breaks"
+  eq "ready" "$(labels)" "ready"
+}
+
+t_session_goes_on_after_its_own_merge() {
+  new_env session-catch-up 2; add_issue 2 ready points-2; queue dev ok; queue qa pass
+  run_once; run_once
+  eq "merged" "$(merged)" 1
+  # what GitHub does on a merge: the base branch moves on
+  git clone -q "$ORIGIN" "$E/merge" && ( cd "$E/merge" && echo merged >>README.md && git commit -qam merged && git push -q origin main )
+  run_once next
+  eq "the next job is handed out" "$(job ACTION)" dev
 }
 
 for TEST_CLI in $CLIS; do
