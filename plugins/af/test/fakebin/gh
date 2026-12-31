@@ -127,7 +127,7 @@ api() {
       out "$(jq -c --argjson n "$n" '[.reviews[] | select(.pr == $n) | {body, state, submitted_at, user: {login: .user}}]' "$S")" ;;
     "GET pulls/"*) out "$(pr_json "${ep#pulls/}")" ;;
     "GET actions/workflows") if [[ ${FAKE_CI:-} == none ]]; then out '{"total_count":0}'; else out '{"total_count":1}'; fi ;;
-    "GET commits/"*/check-runs) out '{"total_count":0,"check_runs":[]}' ;;
+    "GET commits/"*/check-runs) [[ ${FAKE_CI:-} != error ]] || exit 1; out '{"total_count":0,"check_runs":[]}' ;;
     "GET commits/"*/status) out '{"total_count":0}' ;;
     "GET actions/runs")
       case ${FAKE_CI:-success} in
