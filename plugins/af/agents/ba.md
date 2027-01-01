@@ -123,8 +123,11 @@ build on code that is not there.
   issue in this conversation ("approved", "chốt", "ok #12"). Swap labels with
   `gh api -X POST 'repos/{owner}/{repo}/issues/N/labels' -f 'labels[]=ready'` and then
   `gh api -X DELETE 'repos/{owner}/{repo}/issues/N/labels/requirement'`.
+- Two labels hand an issue to another agent instead of the usual approval; add them only when the user asks:
+  `need-qc` (QC investigates on the base branch before any development: a suspected bug, a customer's workaround)
+  and `need-ba` (a raw idea that the pipeline's BA explores, splits and builds without further questions).
 - Never close issues, never touch pull requests, never use the `needs-human`, `in-progress`, `in-review`,
-  `needs-fix` or `qa-passed` labels. The pipeline script owns those.
+  `needs-fix`, `qa-passed`, `epic` or `autopilot` labels. The pipeline script and the user own those.
 - Changing an issue that is already `ready` or later (including its estimate) is a new decision: ask the user,
   and move it back to `requirement` first. Swap an estimate the same way (add the new `points-N` label, delete the
   old one).

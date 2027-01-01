@@ -17,6 +17,10 @@ when QA passes and CI is green; bigger ones (4 and up) always wait for you. See 
 
 | Label | Meaning | Who sets it |
 |---|---|---|
+| `need-ba` | A raw idea or request: the BA agent explores it and plans it into issues | you |
+| `need-qc` | QC has to look first: a suspected bug, a customer's workaround, "please check this" | you |
+| `epic` | An idea that was split; closed when its parts are done | `run.sh` |
+| `autopilot` | Explore-and-build: see below | you, or `/af:ba explore-and-build` |
 | `requirement` | Draft agreed with the BA agent, waiting for your approval | BA agent |
 | `ready` | Approved, dev agent may start | you (or the BA agent when you explicitly approve an issue) |
 | `in-progress` | Dev agent running | `run.sh` |
@@ -34,6 +38,51 @@ The GitHub **Status** of the issue follows the labels (the script sets it whenev
 In review, merged → Done (the issue is closed as completed). `needs-human` leaves the status as it was. Only `run.sh` merges, and only as described
 under "Story points and merging". They end each run with one line: `RESULT: ...`.
 No RESULT line = a failed run, counted against `MAX_ATTEMPTS`.
+
+## Start with QC (`need-qc`)
+```
+need-qc → QC on the base branch ─┬─ confirmed ─────────▶ ready (then dev, review, QA as usual)
+                                 ├─ several problems ──▶ need-ba
+                                 └─ not reproduced / unclear ──▶ needs-human
+```
+Put `need-qc` on an issue when someone has to find out what is true before anyone develops: a bug a user describes, a
+workaround a customer uses, a complaint. The role `agents/qc-triage.md` uses the app of `BASE_BRANCH` (with
+`QA_MODE=blackbox` it gets `qa-env/` of the base branch and no source code; without `qa-env/` there the issue goes to
+`needs-human`). It writes steps to reproduce, severity, acceptance criteria and test cases; the runner posts that as a
+comment on the issue, where the developer and QA read it, and publishes the screenshots. Nothing is pushed. Do not add
+`ready` yourself. Without a `points-N` label the pull request waits for your merge; add one (1 to 3) before or after
+the investigation to let it be merged automatically.
+
+## Start with the BA (`need-ba`)
+```
+need-ba → BA plans ──▶ issues labelled ready + points-N ──▶ dev, review, QA ──▶ the idea (epic) is closed
+```
+Put `need-ba` on an issue that holds a raw idea. The role `agents/ba-plan.md` explores it without asking you anything,
+writes down what it assumed, and plans issues of 3 points or less. The runner checks the whole plan, creates the issues
+in order (with `Depends on #N`), posts the plan on the idea and labels it `epic`. **The new issues are `ready` at
+once**: adding `need-ba` is your approval. To approve each requirement yourself, use `/af:ba` (the interview) instead.
+At most `BA_MAX_ISSUES` (20) issues per idea; a plan that is wrong anywhere creates nothing. The BA stops with
+`needs-human` when a wrong guess would be costly (money, personal data, existing data, a paid service).
+
+The loop takes work in this order: `needs-fix`, `in-review`, `code-review`, `need-qc`, `ready`, `need-ba`.
+
+## Explore and build (`autopilot`)
+`/af:ba explore-and-build <idea>` (or `#N`) creates the idea issue with `need-ba` and `autopilot` and runs the loop
+until nothing is left. The BA passes `autopilot` on to every issue it creates. For an issue with that label, and only
+with `REVIEW_STEP=1`, two things that would otherwise wait for you are merged:
+
+- a change of `qa-env/` (the first issues of a new project have to write it; the reviewer reads it);
+- a pull request in a repository where **nothing reports CI** (no workflow, no check run, no commit status). Then only
+  `checks.sh` (if the project has one), the reviewer and QA stand between the code and `BASE_BRANCH`. Add CI as soon
+  as you can. "Nothing reports CI" means: no workflow, and no check run or commit status on the commit, the base branch
+  or the last commits of the pull request for `NO_CI_WAIT` (180) seconds. CI that only ever reports on some branches
+  and starts later than that is not seen: set `NO_CI_WAIT` higher, or do not use autopilot there. The token has to
+  read check runs and commit statuses. A fine-grained token cannot read check runs, so with it (the one the GitHub
+  Actions workflow asks for) this exception never applies on a private repository; `doctor` says so.
+
+Everything else stays: red or unfinished CI, protected paths (`AUTO_MERGE_DENY`; in the Node preset this includes
+`package-lock.json`, so a new dependency waits for you), issues over `AUTO_MERGE_MAX_POINTS`, `AUTO_MERGE=0`,
+`needs-human`. Whatever depends on a waiting pull request waits too; run again after you merged it.
 
 ## Story points and merging
 The BA agent estimates every issue when it drafts it, you confirm or change the number, and it goes on the issue
@@ -56,6 +105,7 @@ For points 1 to 3, `run.sh` squash-merges the PR itself only when **all** of the
   that counts as "unknown", not as green. The merge uses `--match-head-commit`, so nothing pushed after the
   check can slip in.
 - The PR is not a draft, comes from this repository and targets `BASE_BRANCH`.
+- (`autopilot` issues have two exceptions, see "Explore and build".)
 - It changes none of the protected paths (`AUTO_MERGE_DENY` in `.agents/config`: `.github/`, `.claude/`, `.agents/`, any `AGENTS.md` or `CLAUDE.md`,
   `scripts/agents/`, `deploy/`, `Dockerfile`, plus `Makefile` or `package-lock.json` in some presets), so the pipeline cannot rewrite its own rules or
   deploy config.
@@ -251,6 +301,7 @@ If QA commits anything that is not matched by `TEST_FILE_REGEX`, nothing is push
 `needs-human`. A verdict without `review.md` counts as no verdict.
 
 ## Design decisions
+- **Labels hand work to an agent**: `need-ba`, `need-qc` and `ready` are the three places a person can start.
 - **State lives in GitHub labels, the loop lives in a script.** An agent cannot loop on itself or promote its own work.
 - **QA is independent by construction**: separate session, reads the issue and writes a test plan *before* seeing the
   diff, judges by evidence and CI, may only add test files. It is still the same model, so CI and your review remain

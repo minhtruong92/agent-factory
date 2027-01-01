@@ -26,13 +26,13 @@ pr_json() { # number
 
 api() {
   local method=GET endpoint="" paginate=0; JQ_EXPR=""
-  declare -A F=()
+  declare -A F=(); local -a LABELS=()
   while (($#)); do
     case $1 in
       -X) method=$2; shift 2 ;;
       --paginate) paginate=1; shift ;;
       --jq|-q) JQ_EXPR=$2; shift 2 ;;
-      -f|--raw-field) F[${2%%=*}]=${2#*=}; shift 2 ;;
+      -f|--raw-field) [[ ${2%%=*} != 'labels[]' ]] || LABELS+=("${2#*=}"); F[${2%%=*}]=${2#*=}; shift 2 ;;
       -F|--field) local v=${2#*=}; [[ $v != @* ]] || v=$(cat "${v#@}"); F[${2%%=*}]=$v; shift 2 ;;   # -F key=@file reads it
       -*) shift ;;
       *) if [[ -z $endpoint ]]; then endpoint=$1; fi; shift ;;
@@ -49,7 +49,7 @@ api() {
                 out '{"login":"alice"}' ;;
     "GET repos/$REPO_NAME") out "{\"default_branch\":\"${FAKE_DEFAULT_BRANCH:-main}\"}" ;;
     "GET labels")
-      out "$(printf '%s\n' requirement ready in-progress code-review in-review needs-fix qa-passed needs-human points-1 points-2 points-3 points-5 \
+      out "$(printf '%s\n' requirement ready in-progress code-review in-review needs-fix qa-passed needs-human need-ba need-qc epic autopilot points-1 points-2 points-3 points-5 \
         | grep -vxF "${FAKE_LABELS_MISSING:-@none@}" | jq -R '{name: .}' | jq -sc .)" ;;
     "GET repos/{owner}/{repo}") out "{\"full_name\":\"$REPO_NAME\"}" ;;
     "GET graphql"|"POST graphql")   # refused the way a Claude Code cloud session refuses it: an error body on stdout
@@ -61,8 +61,16 @@ api() {
       upd --argjson id "${ep##*/}" --arg b "${F[body]}" '(.comments[] | select(.id == $id) | .body) = $b' ;;
     "GET issues")
       local label state; label=$(q labels); state=$(q state)
-      out "$(jq -c --arg l "$label" --arg st "${state:-open}" '[.issues[] | select(.state == $st) | select(.labels | index($l)) |
+      out "$(jq -c --arg l "$label" --arg st "${state:-open}" '[.issues[] | select($st == "all" or .state == $st)
+        | select($l == "" or (.labels | index($l))) |
         {number, title, body, state, updated_at, user: {login: .user}, labels: (.labels | map({name: .})), pull_request: null}]' "$S")" ;;
+    "POST issues")
+      [[ -z ${FAKE_ISSUE_CREATE_FAIL:-} ]] || { echo '{"message":"refused"}'; exit 1; }
+      local new; new=$(jq '([.issues[].number] | max) + 1' "$S")
+      upd --argjson n "$new" --arg t "${F[title]}" --arg b "${F[body]}" \
+        --argjson l "$(printf '%s\n' "${LABELS[@]}" | jq -R . | jq -sc 'sort')" \
+        '.issues += [{number: $n, title: $t, body: $b, user: "alice", state: "open", labels: $l}]'
+      out "{\"number\":$new}" ;;
     "GET issues/"*)
       n=${ep#issues/}; sub=""
       if [[ $n == */* ]]; then sub=${n#*/}; n=${n%%/*}; fi
@@ -118,8 +126,14 @@ api() {
       n=${ep#pulls/}; n=${n%%/*}
       out "$(jq -c --argjson n "$n" '[.reviews[] | select(.pr == $n) | {body, state, submitted_at, user: {login: .user}}]' "$S")" ;;
     "GET pulls/"*) out "$(pr_json "${ep#pulls/}")" ;;
+    "GET actions/workflows") if [[ ${FAKE_CI:-} == none ]]; then out '{"total_count":0}'; else out '{"total_count":1}'; fi ;;
+    "GET commits/"*/check-runs)
+      [[ ${FAKE_CI:-} != error && -z ${FAKE_CHECKS_403:-} ]] || exit 1; out '{"total_count":0,"check_runs":[]}' ;;
+    "GET commits/"*/status) if [[ -n ${FAKE_EXTERNAL_CI:-} && $ep == "commits/main/status" ]]; then out '{"total_count":1}'; else out '{"total_count":0}'; fi ;;
+    "GET pulls/"*/commits) out '[{"sha":"1111111"}]' ;;
     "GET actions/runs")
       case ${FAKE_CI:-success} in
+        none) out '{"total_count":0,"workflow_runs":[]}' ;;
         error) exit 1 ;;
         pending) out '{"total_count":1,"workflow_runs":[{"status":"in_progress","conclusion":null}]}' ;;
         *) out "{\"total_count\":1,\"workflow_runs\":[{\"status\":\"completed\",\"conclusion\":\"${FAKE_CI:-success}\"}]}" ;;
