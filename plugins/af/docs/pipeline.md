@@ -74,8 +74,11 @@ with `REVIEW_STEP=1`, two things that would otherwise wait for you are merged:
 - a change of `qa-env/` (the first issues of a new project have to write it; the reviewer reads it);
 - a pull request in a repository where **nothing reports CI** (no workflow, no check run, no commit status). Then only
   `checks.sh` (if the project has one), the reviewer and QA stand between the code and `BASE_BRANCH`. Add CI as soon
-  as you can. The token has to be able to read workflows, check runs and commit statuses; when one of them cannot be
-  read, nothing is merged.
+  as you can. "Nothing reports CI" means: no workflow, and no check run or commit status on the commit, the base branch
+  or the last commits of the pull request for `NO_CI_WAIT` (180) seconds. CI that only ever reports on some branches
+  and starts later than that is not seen: set `NO_CI_WAIT` higher, or do not use autopilot there. The token has to
+  read check runs and commit statuses. A fine-grained token cannot read check runs, so with it (the one the GitHub
+  Actions workflow asks for) this exception never applies on a private repository; `doctor` says so.
 
 Everything else stays: red or unfinished CI, protected paths (`AUTO_MERGE_DENY`; in the Node preset this includes
 `package-lock.json`, so a new dependency waits for you), issues over `AUTO_MERGE_MAX_POINTS`, `AUTO_MERGE=0`,

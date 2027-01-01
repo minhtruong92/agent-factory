@@ -80,7 +80,9 @@ scripts/agents/run.sh status | once | sync | reset N | selftest
 | Label an issue `need-ba` | the BA splits the idea into `ready` issues, which are built in order |
 | `/af:ba explore-and-build <idea>` | `need-ba` on autopilot, run to the end |
 
-A project set up earlier only needs the new labels: `scripts/agents/run.sh labels`. Details and what autopilot merges
+A project set up earlier needs the new labels: `scripts/agents/run.sh labels`. If it runs in GitHub Actions, also
+change the `if:` line of `.github/workflows/agent-pipeline.yml` to the one in `templates/github/workflows/` (`init`
+keeps your file), or `need-qc` and `need-ba` wait for the next scheduled run. Details and what autopilot merges
 without you: [`docs/pipeline.md`](docs/pipeline.md#start-with-qc-need-qc).
 
 ## QA with or without the source code

@@ -54,6 +54,7 @@ and the order of the issues. Short, plain words.
   what a person can observe, one behaviour per line, with concrete examples; cover the normal case, the empty case, the
   limit and who must not see something. No file names, functions or commands. Do not write `Depends on` lines: the
   runner adds them from `depends_on`.
-- If the prompt lists issues already created for this idea, use the same `key` for the same piece of work.
+- If `backlog.md` lists issues already created for this idea, list each of them again in `plan.json` with the same
+  `key` (the runner does not create it twice). This is the one case where you plan work that already has an issue.
 
 Finish with exactly one last line: `RESULT: DONE <one-line summary>` or `RESULT: BLOCKED <the question>`.

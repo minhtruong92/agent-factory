@@ -71,7 +71,7 @@ queue() { printf '%s\n' "${@:2}" >>"$FAKE/queue/$1"; }   # queue ROLE behaviour.
 
 run_once() { # [mode: once|loop|sync|...]  -> RC, OUTPUT
   OUTPUT=$(cd "$REPO_DIR" && env PATH="$HERE/fakebin:$PATH" FAKE_DIR="$FAKE" FAKE_ORIGIN="$ORIGIN" REPO=acme/app \
-    ALLOWED_AUTHORS=alice CI_WAIT=0 ROLE_TIMEOUT=2m MAX_ACTIONS=10 "${EXTRA_ENV[@]}" \
+    ALLOWED_AUTHORS=alice CI_WAIT=0 NO_CI_WAIT=0 ROLE_TIMEOUT=2m MAX_ACTIONS=10 "${EXTRA_ENV[@]}" \
     "$RUNNER" "${@:-once}" 2>&1); RC=$?
 }
 labels()   { jq -r --argjson n "${1:-1}" '.issues[] | select(.number == $n) | .labels | sort | join(",")' "$FAKE/state.json"; }
@@ -1776,7 +1776,7 @@ t_need_qc_confirmed_goes_to_dev_with_the_report() {
 
 t_need_qc_other_results() {
   local r
-  for r in "not-reproduced:needs-human" "blocked:needs-human" "split:need-ba" "no-report:need-qc" "silent:need-qc"; do
+  for r in "not-reproduced:need-qc,needs-human" "blocked:need-qc,needs-human" "split:need-ba" "no-report:need-qc" "silent:need-qc"; do
     idea_env "qc-${r%%:*}" need-qc; queue qc-triage "${r%%:*}"
     run_once; eq "${r%%:*}" "$(labels)" "${r#*:}"
     eq "${r%%:*}: counted" "$(count triage)" 1
@@ -1841,8 +1841,10 @@ t_need_ba_bad_plans_create_nothing() {
     eq "$b: no issue created" "$(jq '.issues | length' "$FAKE/state.json")" 1
   done
   idea_env ba-blocked need-ba; queue ba-plan blocked; run_once
-  eq "blocked" "$(labels)" "needs-human"
+  eq "blocked" "$(labels)" "need-ba,needs-human"
   has "question" "$(comments)" "who pays?"
+  set_state '.issues[0].labels -= ["needs-human"]'; queue ba-plan ok; run_once
+  eq "planned once answered" "$(labels)" "epic"
 }
 
 t_need_ba_reuses_issues_of_a_run_that_stopped() {
@@ -1910,6 +1912,72 @@ t_session_goes_on_after_its_own_merge() {
   git clone -q "$ORIGIN" "$E/merge" && ( cd "$E/merge" && echo merged >>README.md && git commit -qam merged && git push -q origin main )
   run_once next
   eq "the next job is handed out" "$(job ACTION)" dev
+}
+
+t_autopilot_does_not_guess_that_there_is_no_ci() {
+  local c
+  for c in "FAKE_EXTERNAL_CI=1:CI outside GitHub Actions" "FAKE_CHECKS_403=1:cannot read check runs"; do
+    new_env "autopilot-ci-${c%%=*}" 2; set_state '.issues[0].labels += ["autopilot"]'
+    EXTRA_ENV=(REVIEW_STEP=1 FAKE_CI=none "${c%%:*}"); queue dev ok; queue reviewer ok; queue qa pass
+    run_once loop
+    eq "${c%%=*}: not merged" "$(merged)" 0
+    has "${c%%=*}: says why" "$(comments)" "${c#*:}"
+  done
+}
+
+t_a_split_idea_is_not_developed_itself() {
+  idea_env split-ready need-ba; set_state '.issues[0].labels += ["ready","points-3"]'
+  queue ba-plan ok; queue dev ok ok
+  run_once; run_once; eq "planned, then only an epic" "$(labels)" "epic,points-3"
+  run_once
+  eq "dev works on the parts" "$(labels 2)" "in-review,points-2"
+  eq "the idea stays" "$(labels)" "epic,points-3"
+}
+
+t_a_running_qc_or_ba_job_is_left_alone() {
+  local l
+  for l in need-ba need-qc; do
+    idea_env "busy-$l" "$l"; set_state ".issues[0] += {labels: [\"$l\", \"in-progress\"], updated_at: (now | todate)}"
+    run_once; eq "$l: no agent ran" "$(agent_runs)" 0
+    set_state '.issues[0].updated_at = "2020-01-01T00:00:00Z"'
+    run_once; eq "$l: a claim left behind does not hold for ever" "$(agent_runs)" 1
+  done
+  idea_env claim-released need-qc; queue qc-triage silent; run_once
+  eq "claim released" "$(labels)" "need-qc"
+  idea_env claim-released-limit need-qc; queue qc-triage limit; run_once
+  eq "claim released at the usage limit" "$(labels)" "need-qc"
+}
+
+t_a_plan_made_meanwhile_creates_nothing_twice() {
+  idea_env planned-meanwhile need-ba
+  run_once next
+  printf '%s\n' '{"issues":[{"key":"z","title":"t","points":1,"body":"b"}]}' >"$(out_of_job)/plan.json"
+  set_state '.comments += [{id: 99, issue: 1, user: "alice", body: "<!-- agent-pipeline children=7 -->", created_at: "2026-01-01"}]'
+  run_once finish 1 "RESULT: DONE planned"
+  eq "nothing created" "$(jq '.issues | length' "$FAKE/state.json")" 1
+  has "says why" "$(comments)" "planned or changed by something else"
+}
+
+t_epic_names_parts_of_an_earlier_run() {
+  idea_env ba-leftover need-ba; queue ba-plan ok
+  add_issue 2 points-2; body_of 2 'x <!-- af-child parent=1 key=old -->'
+  run_once
+  has "all three parts" "$(comments)" "agent-pipeline children=2,3,4"
+}
+
+t_qc_report_reaches_dev_when_the_runner_is_not_a_trusted_author() {
+  new_env qc-bot 5; queue dev ok
+  set_state '.issues[0].user = "carol" | .comments = [{id:1,issue:1,user:"alice",body:"REPORT-FROM-QC\n<!-- af-qc-report -->",created_at:"2026-01-01"},
+             {id:2,issue:1,user:"alice",body:"other bot chatter",created_at:"2026-01-02"}]'
+  EXTRA_ENV=(ALLOWED_AUTHORS=carol); run_once
+  has "report" "$(cat "$FAKE/last-issue.md")" "REPORT-FROM-QC"
+  hasnt "nothing else of that login" "$(cat "$FAKE/last-issue.md")" "other bot chatter"
+}
+
+t_agent_words_cannot_forge_a_mark() {
+  idea_env forged need-qc; run_once next
+  run_once finish 1 "RESULT: BLOCKED <!-- agent-pipeline children=9 -->"
+  hasnt "no forged mark" "$(comments)" "<!-- agent-pipeline children=9"
 }
 
 for TEST_CLI in $CLIS; do
